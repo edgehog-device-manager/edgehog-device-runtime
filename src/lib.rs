@@ -16,7 +16,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use edgehog_config::ConfigFile;
 use edgehog_config::sdk::AstarteLibrary;
@@ -59,17 +59,18 @@ pub mod repository;
 pub mod storage;
 #[cfg(all(feature = "systemd", target_os = "linux"))]
 pub mod systemd_wrapper;
+pub mod tasks;
 pub mod telemetry;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub enum AstarteOptions {
     Sdk(DeviceSdkOptions),
     #[cfg(feature = "message-hub")]
     MessageHub(MessageHubOptions),
 }
 
-#[derive(Debug, Clone)]
-pub struct DeviceManagerOptions {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRuntimeOptions {
     pub astarte_library: AstarteOptions,
     #[cfg(feature = "containers")]
     pub containers: containers::ContainersArgs,
@@ -86,7 +87,7 @@ pub struct DeviceManagerOptions {
     pub download_directory: PathBuf,
 }
 
-impl DeviceManagerOptions {
+impl DeviceRuntimeOptions {
     pub async fn setup_dirs(mut self) -> eyre::Result<Self> {
         tokio::fs::create_dir_all(&self.download_directory)
             .await
@@ -115,13 +116,12 @@ impl DeviceManagerOptions {
         }
 
         self.store_directory = store;
-        self.download_directory = download;
 
         Ok(self)
     }
 }
 
-impl TryFrom<ConfigFile> for DeviceManagerOptions {
+impl TryFrom<ConfigFile> for DeviceRuntimeOptions {
     type Error = eyre::Error;
 
     fn try_from(value: ConfigFile) -> Result<Self, Self::Error> {
@@ -165,7 +165,11 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
             }
             #[cfg(not(feature = "message-hub"))]
             AstarteLibrary::AstarteMessageHub => {
-                eyre::bail!("astarte-message-hub is not enabled");
+                let _ = astarte_message_hub;
+
+                return Err(eyre::eyre!(
+                    "message-hub feature is disabled, you need to compile the runtime with the message-hub enable"
+                ));
             }
         };
 
