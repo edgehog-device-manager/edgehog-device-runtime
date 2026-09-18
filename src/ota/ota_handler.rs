@@ -29,7 +29,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace};
 
-use crate::DeviceManagerOptions;
+use crate::DeviceRuntimeOptions;
 use crate::controller::actor::Actor;
 use crate::ota::OtaError;
 use crate::ota::rauc::OTARauc;
@@ -91,7 +91,7 @@ impl OtaHandler {
         tasks: &mut JoinSet<eyre::Result<()>>,
         cancel: CancellationToken,
         client: C,
-        opts: &DeviceManagerOptions,
+        opts: &DeviceRuntimeOptions,
     ) -> eyre::Result<Self>
     where
         C: Client + Send + Sync + 'static,
@@ -105,18 +105,25 @@ impl OtaHandler {
             .await
             .wrap_err("couldn't connect to RAUC")?;
 
-        let state_repository = FileStateRepository::new(&opts.store_directory, "state.json");
+        let state_repository =
+            FileStateRepository::new(opts.store_directory.store_dir(), "state.json");
 
         let publisher = OtaPublisher::new(client);
 
         let flag = OtaInProgress::default();
 
+        let download_dir = opts
+            .store_directory
+            .download_directory(opts.ota.download_directory.clone())
+            .await?;
+
         let ota = Ota::<OTARauc, FileStateRepository<PersistentState>>::new(
-            opts,
+            system_update,
+            opts.ota.clone(),
+            state_repository,
+            download_dir,
             publisher_tx.clone(),
             flag.clone(),
-            system_update,
-            state_repository,
         );
 
         tasks.spawn(publisher.run(publisher_rx, cancel.clone()));

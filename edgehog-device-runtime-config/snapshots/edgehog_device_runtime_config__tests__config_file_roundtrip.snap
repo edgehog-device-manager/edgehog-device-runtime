@@ -27,11 +27,15 @@ storage_reserved = 25
 [service]
 enabled = true
 
+[service.config]
+wait_for_first = true
+
 [service.listener]
 unix = "/tmp/edgehog-device-runtime.sock"
 
 [ota]
 enabled = true
+download_directory = "/var/lib/edgenog/download"
 reboot = "external"
 streaming = true
 

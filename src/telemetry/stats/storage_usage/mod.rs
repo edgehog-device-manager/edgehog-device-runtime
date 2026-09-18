@@ -185,8 +185,32 @@ mod tests {
         assert_eq!(res, exp);
     }
 
+    #[cfg(target_os = "windows")]
+    fn is_running_under_wine() -> bool {
+        use std::ffi::{c_char, c_void};
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleA(lp_module_name: *const c_char) -> *mut c_void;
+            fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+        }
+
+        // SAFETY: Static NUL-terminated strings passed to standard Win32 APIs.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr());
+            !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr()).is_null()
+        }
+    }
+
     #[tokio::test]
     async fn should_send_at_least_one() {
+        #[cfg(target_os = "windows")]
+        if is_running_under_wine() && Disks::new_with_refreshed_list().list().is_empty() {
+            // Wine's GetDriveTypeW returns DRIVE_UNKNOWN for volume GUID paths
+            // (\\?\Volume{...}\), causing sysinfo to report no disks.
+            return;
+        }
+
         let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
 
         client

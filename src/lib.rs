@@ -16,14 +16,15 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::PathBuf;
+#![warn(clippy::dbg_macro)]
 
 use edgehog_config::ConfigFile;
 use edgehog_config::sdk::AstarteLibrary;
-use eyre::{Context, OptionExt};
+use eyre::OptionExt;
 use serde::Deserialize;
-use tracing::{info, trace, warn};
+use tracing::{instrument, trace, warn};
 
+use self::config::storage::{Created, NeedCreate, StoreDirs};
 pub use self::controller::Runtime;
 use self::data::device_sdk::DeviceSdkOptions;
 #[cfg(feature = "message-hub")]
@@ -61,17 +62,18 @@ pub mod repository;
 pub mod storage;
 #[cfg(all(feature = "systemd", target_os = "linux"))]
 pub mod systemd_wrapper;
+pub mod tasks;
 pub mod telemetry;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub enum AstarteOptions {
     Sdk(DeviceSdkOptions),
     #[cfg(feature = "message-hub")]
     MessageHub(MessageHubOptions),
 }
 
-#[derive(Debug, Clone)]
-pub struct DeviceManagerOptions {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRuntimeOptions<S = Created> {
     pub astarte_library: AstarteOptions,
     #[cfg(feature = "containers")]
     pub containers: containers::ContainersArgs,
@@ -84,46 +86,51 @@ pub struct DeviceManagerOptions {
     #[cfg(all(feature = "zbus", target_os = "linux"))]
     pub ota: self::ota::config::OtaArgs,
     pub telemetry_config: Vec<TelemetryInterfaceArgs<'static>>,
-    pub store_directory: PathBuf,
-    pub download_directory: PathBuf,
+    pub store_directory: StoreDirs<S>,
 }
 
-impl DeviceManagerOptions {
-    pub async fn setup_dirs(mut self) -> eyre::Result<Self> {
-        tokio::fs::create_dir_all(&self.download_directory)
-            .await
-            .wrap_err("unable to create OTA download directory.")?;
-        let download = tokio::fs::canonicalize(&self.download_directory).await?;
-
-        tokio::fs::create_dir_all(&self.store_directory)
-            .await
-            .wrap_err("unable to create store directory")?;
-        let store = tokio::fs::canonicalize(&self.store_directory).await?;
-
-        info!(store = %store.display(), download = %download.display(), "using store directories");
-
-        #[cfg(feature = "file-transfer")]
-        {
-            self.file_transfer.storage_dir = {
-                let ft_dir = &self.file_transfer.storage_dir;
-
-                tokio::fs::create_dir_all(ft_dir).await?;
-                let ft_dir = tokio::fs::canonicalize(ft_dir).await?;
-
-                info!(file_transfer = %ft_dir.display(), "using file transfer directory");
-
-                ft_dir
-            };
+impl DeviceRuntimeOptions<NeedCreate> {
+    pub fn assume_created(self) -> DeviceRuntimeOptions<Created> {
+        DeviceRuntimeOptions {
+            astarte_library: self.astarte_library,
+            #[cfg(feature = "containers")]
+            containers: self.containers,
+            #[cfg(feature = "service")]
+            service: self.service,
+            #[cfg(feature = "file-transfer")]
+            file_transfer: self.file_transfer,
+            #[cfg(feature = "forwarder")]
+            forwarder: self.forwarder,
+            #[cfg(all(feature = "zbus", target_os = "linux"))]
+            ota: self.ota,
+            telemetry_config: self.telemetry_config,
+            store_directory: self.store_directory.assume_created(),
         }
+    }
 
-        self.store_directory = store;
-        self.download_directory = download;
+    #[instrument(skip_all)]
+    pub async fn setup_dirs(self) -> eyre::Result<DeviceRuntimeOptions<Created>> {
+        let store_directory = self.store_directory.create().await?;
 
-        Ok(self)
+        Ok(DeviceRuntimeOptions {
+            astarte_library: self.astarte_library,
+            #[cfg(feature = "containers")]
+            containers: self.containers,
+            #[cfg(feature = "service")]
+            service: self.service,
+            #[cfg(feature = "file-transfer")]
+            file_transfer: self.file_transfer,
+            #[cfg(feature = "forwarder")]
+            forwarder: self.forwarder,
+            #[cfg(all(feature = "zbus", target_os = "linux"))]
+            ota: self.ota,
+            telemetry_config: self.telemetry_config,
+            store_directory,
+        })
     }
 }
 
-impl TryFrom<ConfigFile> for DeviceManagerOptions {
+impl TryFrom<ConfigFile> for DeviceRuntimeOptions<NeedCreate> {
     type Error = eyre::Error;
 
     fn try_from(value: ConfigFile) -> Result<Self, Self::Error> {
@@ -139,6 +146,7 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
             #[expect(deprecated)]
             interfaces_directory,
             store_directory,
+            #[expect(deprecated)]
             download_directory,
             telemetry_config,
         } = value;
@@ -167,7 +175,11 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
             }
             #[cfg(not(feature = "message-hub"))]
             AstarteLibrary::AstarteMessageHub => {
-                eyre::bail!("astarte-message-hub is not enabled");
+                let _ = astarte_message_hub;
+
+                return Err(eyre::eyre!(
+                    "message-hub feature is disabled, you need to compile the runtime with the message-hub enable"
+                ));
             }
         };
 
@@ -186,7 +198,7 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
             warn!("service configuration ignored because the service feature is not enabled");
         }
         #[cfg(not(all(feature = "zbus", target_os = "linux")))]
-        if ota.is_some() {
+        if ota.is_some() || download_directory.is_some() {
             warn!("ota configuration ignored because the zbus feature on linux is not enabled");
         }
         #[cfg(not(feature = "file-transfer"))]
@@ -201,15 +213,6 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
         }
 
         let store_directory = store_directory.ok_or_eyre("config is missing store directory")?;
-
-        let download_directory =
-            download_directory.unwrap_or_else(|| store_directory.join("download"));
-
-        #[cfg(feature = "file-transfer")]
-        let file_transfer = self::file_transfer::config::FileTransferArgs::with_store_dir(
-            file_transfer,
-            &store_directory,
-        );
 
         if interfaces_directory.is_some() {
             warn!(
@@ -230,14 +233,13 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
             #[cfg(feature = "service")]
             service: edgehog_service::config::ServiceArgs::from(service),
             #[cfg(all(feature = "zbus", target_os = "linux"))]
-            ota: ota::config::OtaArgs::from(ota),
+            ota: self::ota::config::OtaArgs::from(ota).legacy_ota_config(download_directory),
             #[cfg(feature = "file-transfer")]
-            file_transfer,
+            file_transfer: self::file_transfer::config::FileTransferArgs::from(file_transfer),
             #[cfg(feature = "forwarder")]
             forwarder: self::forwarder::ForwarderArgs::from(forwarder),
             telemetry_config,
-            store_directory,
-            download_directory,
+            store_directory: StoreDirs::new(store_directory),
         })
     }
 }
@@ -284,6 +286,8 @@ pub(crate) mod tests {
 
     pub(crate) use with_insta;
 
+    use crate::DeviceRuntimeOptions;
+
     #[test]
     fn use_macro() {
         self::with_insta!({
@@ -297,7 +301,7 @@ pub(crate) mod tests {
 
         use edgehog_config::sdk::{AstarteLibrary, DeviceSdkConfig};
 
-        use super::{ConfigFile, DeviceManagerOptions};
+        use super::ConfigFile;
 
         let config = ConfigFile {
             astarte_library: Some(AstarteLibrary::AstarteDeviceSdk),
@@ -313,7 +317,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
 
-        assert!(DeviceManagerOptions::try_from(config).is_ok());
+        assert!(DeviceRuntimeOptions::try_from(config).is_ok());
     }
 
     #[cfg(not(feature = "message-hub"))]
@@ -323,7 +327,7 @@ pub(crate) mod tests {
 
         use edgehog_config::sdk::AstarteLibrary;
 
-        use super::{ConfigFile, DeviceManagerOptions};
+        use super::{ConfigFile, DeviceRuntimeOptions};
 
         let config = ConfigFile {
             astarte_library: Some(AstarteLibrary::AstarteMessageHub),
@@ -331,6 +335,6 @@ pub(crate) mod tests {
             ..Default::default()
         };
 
-        assert!(DeviceManagerOptions::try_from(config).is_err());
+        assert!(DeviceRuntimeOptions::try_from(config).is_err());
     }
 }

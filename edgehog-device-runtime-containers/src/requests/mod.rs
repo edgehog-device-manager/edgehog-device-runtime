@@ -19,6 +19,7 @@
 //! Container requests sent from Astarte.
 
 use std::borrow::Cow;
+use std::str::FromStr;
 use std::{borrow::Borrow, fmt::Display, num::ParseIntError, ops::Deref};
 
 use astarte_device_sdk::astarte_device_error::{Error, WrapError};
@@ -207,16 +208,24 @@ impl Deref for ReqUuid {
     }
 }
 
-impl TryFrom<&str> for ReqUuid {
-    type Error = Error<TypeError>;
+impl FromStr for ReqUuid {
+    type Err = Error<TypeError>;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Uuid::parse_str(value).map(ReqUuid).wrap_err_with(|error| {
             error!(%error, value, "couldn't parse uuid value");
 
             Error::with(TypeError::Conversion, "couldn't parse uuid value")
                 .set_ctx(value.to_string())
         })
+    }
+}
+
+impl TryFrom<&str> for ReqUuid {
+    type Error = Error<TypeError>;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

@@ -16,24 +16,21 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fmt::Display;
-use std::path::Path;
-use std::sync::Arc;
-
-use astarte_device_sdk::{Client, prelude::PropAccess};
-use edgehog_store::models::job::{Job, job_type::JobType, status::JobStatus};
-use eyre::{Context, eyre};
-use tokio::{io::AsyncWriteExt, sync::Notify};
-use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, instrument};
-
 use crate::controller::actor::Persisted;
-use crate::file_transfer::config::FileTransferArgs;
 use crate::file_transfer::file_system::store::FileStorage;
 use crate::file_transfer::interface::file::StoredFile;
 use crate::jobs::Queue;
 use crate::storage::interface::FileStorageResponse;
 use crate::storage::request::{CleanUp, FileStorageId};
+use astarte_device_sdk::{Client, prelude::PropAccess};
+use edgehog_store::models::job::{Job, job_type::JobType, status::JobStatus};
+use eyre::{Context, eyre};
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::{io::AsyncWriteExt, sync::Notify};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, instrument};
 
 pub(crate) mod interface;
 pub(crate) mod request;
@@ -129,14 +126,9 @@ pub struct StorageTask<C> {
 }
 
 impl<C> StorageTask<C> {
-    pub(crate) fn new(
-        args: FileTransferArgs,
-        queue: Queue,
-        notify: Arc<Notify>,
-        device: C,
-    ) -> Self {
+    pub(crate) fn new(storage_dir: PathBuf, queue: Queue, notify: Arc<Notify>, device: C) -> Self {
         Self {
-            storage: FileStorage::new(args.storage_dir),
+            storage: FileStorage::new(storage_dir),
             queue,
             notify,
             device,
@@ -275,25 +267,35 @@ impl<C> StorageTask<C> {
                 .await
                 .wrap_err("couldn't fetch destination file path")?;
 
-            let src_path = src_stored.path();
+            let raw_src_path = src_stored.path();
+
+            let canonical_src_dir = tokio::fs::canonicalize(&src_dir)
+                .await
+                .wrap_err("couldn't canonicalize source storage directory")?;
+            let canonical_src_path = tokio::fs::canonicalize(raw_src_path)
+                .await
+                .wrap_err("couldn't canonicalize source path")?;
+            let canonical_dst_path = tokio::fs::canonicalize(&dst_path)
+                .await
+                .wrap_err("couldn't canonicalize destination path")?;
 
             eyre::ensure!(
-                src_path.starts_with(&src_dir),
+                canonical_src_path.starts_with(&canonical_src_dir),
                 "source path {} is outside storage directory {}",
-                src_path.display(),
+                raw_src_path.display(),
                 src_dir.display()
             );
 
             eyre::ensure!(
-                src_path != dst_path
-                    && !src_path.starts_with(&dst_path)
-                    && !dst_path.starts_with(src_path),
+                canonical_src_path != canonical_dst_path
+                    && !canonical_src_path.starts_with(&canonical_dst_path)
+                    && !canonical_dst_path.starts_with(&canonical_src_path),
                 "source path {} and destination path {} must not be equal or nested",
-                src_path.display(),
+                raw_src_path.display(),
                 dst_path.display()
             );
 
-            let src_type = Self::classify_entry(src_path)
+            let src_type = Self::classify_entry(raw_src_path)
                 .await
                 .wrap_err("invalid source path")?;
             let dst_type = Self::classify_entry(&dst_path)
@@ -303,18 +305,18 @@ impl<C> StorageTask<C> {
             eyre::ensure!(
                 src_type == dst_type,
                 "cannot move {src_type} ({}) to {dst_type} ({})",
-                src_path.display(),
+                raw_src_path.display(),
                 dst_path.display()
             );
 
             match src_type {
                 MovedEntryType::File => {
-                    Self::cp_file_contents(src_path, &dst_path).await?;
+                    Self::cp_file_contents(&canonical_src_path, &canonical_dst_path).await?;
                 }
                 MovedEntryType::Directory => {
-                    Self::clear_dir_contents(&dst_path).await?;
+                    Self::clear_dir_contents(&canonical_dst_path).await?;
 
-                    Self::copy_dir_contents(src_path, &dst_path).await?;
+                    Self::copy_dir_contents(&canonical_src_path, &canonical_dst_path).await?;
                 }
             }
 
@@ -671,6 +673,7 @@ impl Display for MovedEntryType {
 #[cfg(test)]
 mod tests {
     use crate::{
+        config::storage::StoreDirs,
         file_transfer::file_system::WriteHandle,
         storage::{interface::ActionType, request::Delete},
         tests::with_insta,
@@ -708,13 +711,24 @@ mod tests {
     }
 
     async fn mk_storage<C>(dir: impl AsRef<Path>, device: C) -> StorageTask<C> {
-        let db_file = dir.as_ref().join("state.db");
+        let store_dir = StoreDirs::new(dir.as_ref().to_path_buf())
+            .create()
+            .await
+            .expect("couln't create storage dirs");
 
-        let args = FileTransferArgs::with_store_dir(None, dir.as_ref());
+        let db_file = store_dir
+            .state_db()
+            .await
+            .expect("couldn't create state db");
+        let storage_dir = store_dir
+            .file_store(None)
+            .await
+            .expect("couldn't create storage dir");
+
         let queue = Queue::new(Handle::open(db_file).await.unwrap());
         let notify = Arc::new(Notify::new());
 
-        StorageTask::new(args, queue, notify, device)
+        StorageTask::new(storage_dir, queue, notify, device)
     }
 
     #[tokio::test]
@@ -1147,8 +1161,13 @@ mod tests {
                         matches!(obj.get("code"), Some(AstarteData::Integer(c)) if *c != 0);
                     let type_ok =
                         obj.get("type") == Some(&AstarteData::String(ActionType::Move.to_string()));
+                    let msg_ok = matches!(
+                        obj.get("messages"),
+                        Some(AstarteData::StringArray(msgs))
+                            if msgs.iter().any(|m| m.contains("cannot move"))
+                    );
 
-                    id_ok && code_err && type_ok
+                    id_ok && code_err && type_ok && msg_ok
                 }),
             )
             .returning(|_, _, _| Ok(()));

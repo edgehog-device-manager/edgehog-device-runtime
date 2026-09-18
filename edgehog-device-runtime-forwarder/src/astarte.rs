@@ -76,7 +76,7 @@ impl TryFrom<&SessionInfo> for Url {
                 "{}://{}:{}/device/websocket",
                 schema, value.host, value.port
             ),
-            &[("session", &value.session_token)],
+            [("session", &value.session_token)],
         )
         .map_err(AstarteError::ParseUrl)
     }

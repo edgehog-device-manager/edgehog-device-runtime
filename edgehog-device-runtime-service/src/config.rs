@@ -21,7 +21,7 @@
 use edgehog_config::service::{Listener, ServiceConfig};
 
 /// Configuration for the [`EdgehogService`](crate::service::EdgehogService)
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServiceArgs {
     /// Flag to enable the service
     pub enabled: bool,
@@ -31,7 +31,12 @@ pub struct ServiceArgs {
 
 impl From<Option<ServiceConfig>> for ServiceArgs {
     fn from(value: Option<ServiceConfig>) -> Self {
-        let Some(ServiceConfig { enabled, listener }) = value else {
+        let Some(ServiceConfig {
+            enabled,
+            listener,
+            config: _,
+        }) = value
+        else {
             return Self::default();
         };
 

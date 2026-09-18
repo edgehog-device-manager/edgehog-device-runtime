@@ -88,13 +88,13 @@ ALTER TABLE secrets RENAME COLUMN content_v2 TO content;
 INSERT OR IGNORE INTO images (id, status)
 SELECT DISTINCT
     image_id,
-    3
+    3 AS status
 FROM container_missing_images;
 
 UPDATE containers
 SET
     image_id = (
-        SELECT image_id
+        SELECT container_missing_images.image_id
         FROM container_missing_images
         WHERE container_missing_images.container_id = containers.id
     )
@@ -106,7 +106,7 @@ DROP TABLE container_missing_images;
 INSERT OR IGNORE INTO networks (id, status)
 SELECT DISTINCT
     network_id,
-    3
+    3 AS status
 FROM container_missing_networks;
 
 INSERT OR IGNORE INTO container_networks (container_id, network_id)
@@ -121,7 +121,7 @@ DROP TABLE container_missing_networks;
 INSERT OR IGNORE INTO volumes (id, status)
 SELECT DISTINCT
     volume_id,
-    4
+    4 AS status
 FROM container_missing_volumes;
 
 INSERT OR IGNORE INTO container_volumes (container_id, volume_id)
@@ -136,7 +136,7 @@ DROP TABLE container_missing_volumes;
 INSERT OR IGNORE INTO device_mappings (id, status)
 SELECT DISTINCT
     device_mapping_id,
-    2
+    2 AS status
 FROM container_missing_device_mappings;
 
 INSERT OR IGNORE INTO container_device_mappings (container_id, device_mapping_id)
@@ -151,7 +151,7 @@ DROP TABLE container_missing_device_mappings;
 INSERT OR IGNORE INTO device_requests (id, status)
 SELECT DISTINCT
     device_request_id,
-    2
+    2 AS status
 FROM container_missing_device_requests;
 
 INSERT OR IGNORE INTO container_device_requests (container_id, device_request_id)
@@ -166,7 +166,7 @@ DROP TABLE container_missing_device_requests;
 INSERT OR IGNORE INTO file_binds (id, status)
 SELECT DISTINCT
     file_bind_id,
-    2
+    2 AS status
 FROM container_missing_file_binds;
 
 INSERT OR IGNORE INTO container_file_binds (container_id, file_bind_id)
@@ -181,7 +181,7 @@ DROP TABLE container_missing_file_binds;
 INSERT OR IGNORE INTO env_files (id, status)
 SELECT DISTINCT
     env_file_id,
-    2
+    2 AS status
 FROM container_missing_env_files;
 
 INSERT OR IGNORE INTO container_env_files (container_id, env_file_id)
@@ -196,7 +196,7 @@ DROP TABLE container_missing_env_files;
 INSERT OR IGNORE INTO containers (id, status)
 SELECT DISTINCT
     container_id,
-    4
+    4 AS status
 FROM deployment_missing_containers;
 
 INSERT OR IGNORE INTO deployment_containers (deployment_id, container_id, idx)

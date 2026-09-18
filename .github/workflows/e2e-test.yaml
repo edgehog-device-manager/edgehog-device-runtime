@@ -56,13 +56,14 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      - parallel:
-          - name: Create Astarte Cluster
-            id: astarte
-            uses: astarte-platform/astarte-cluster-action@11198ae9f8b4b1d334063a6ce6c1015da631c6ff # v2.0.0
-            with:
-              astarte_version: 1.3.0
-          - uses: $/.github/actions/install-deps
+      - uses: $/.github/actions/install-deps
+      - run: |
+          cargo build --locked -p e2e-test
+      - name: Create Astarte Cluster
+        id: astarte
+        uses: astarte-platform/astarte-cluster-action@11198ae9f8b4b1d334063a6ce6c1015da631c6ff # v2.0.0
+        with:
+          astarte_version: 1.3.0
       - run: ./scripts/ci/e2e-test.sh
       - name: post
         if: ${{ always() }}
