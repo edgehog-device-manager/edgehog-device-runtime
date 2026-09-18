@@ -16,8 +16,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Deref;
 use std::str::FromStr;
-use std::{borrow::Cow, collections::HashMap, ops::Deref, path::PathBuf};
 
 use edgehog_config::telemetry::TelemetryInterfaceConfig;
 use event::{TelemetryConfig, TelemetryEvent};
@@ -27,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
 
 use crate::Client;
+use crate::config::storage::StoreDirs;
 use crate::controller::actor::Actor;
 use crate::repository::{StateRepository, file_state_repository::FileStateRepository};
 
@@ -42,7 +45,7 @@ const TELEMETRY_PATH: &str = "telemetry.json";
 
 const DEFAULT_PERIOD: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryInterfaceArgs<'a> {
     pub interface_name: Cow<'a, str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,7 +199,7 @@ impl<C> Telemetry<C> {
     pub async fn from_config(
         client: C,
         configs: &[TelemetryInterfaceArgs<'_>],
-        store_directory: PathBuf,
+        store_directory: &StoreDirs,
     ) -> Self {
         let configs = configs
             .iter()
@@ -218,7 +221,7 @@ impl<C> Telemetry<C> {
             client,
             configs,
             tasks: TelemetryTasks::new(),
-            file_state: FileStateRepository::new(&store_directory, TELEMETRY_PATH),
+            file_state: FileStateRepository::new(store_directory.store_dir(), TELEMETRY_PATH),
             #[cfg(feature = "containers")]
             containers: None,
         };
@@ -464,6 +467,8 @@ impl TelemetryTasks {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::config::storage::tests::mock_store_dirs;
+
     use super::*;
 
     use astarte_device_sdk::pairing::api::PairingApi;
@@ -478,32 +483,24 @@ pub(crate) mod tests {
 
     const TELEMETRY_PATH: &str = "telemetry.json";
 
-    /// Creates a temporary directory that will be deleted when the returned TempDir is dropped.
-    fn temp_dir() -> (TempDir, PathBuf) {
-        let dir = TempDir::with_prefix("edgehog-telemetry").unwrap();
-        let path = dir.path().to_owned();
-
-        (dir, path)
-    }
-
-    fn mock_telemetry(
+    async fn mock_telemetry(
         client: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
     ) -> (
         Telemetry<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
         TempDir,
     ) {
-        let (dir, path) = temp_dir();
+        let (dir, tmp) = mock_store_dirs().await;
 
         (
             Telemetry {
                 client,
                 configs: HashMap::new(),
                 tasks: TelemetryTasks::new(),
-                file_state: FileStateRepository::new(&path, TELEMETRY_PATH),
+                file_state: FileStateRepository::new(dir.store_dir(), TELEMETRY_PATH),
                 #[cfg(feature = "containers")]
                 containers: None,
             },
-            dir,
+            tmp,
         )
     }
 
@@ -516,11 +513,11 @@ pub(crate) mod tests {
             period: Some(10),
         }];
 
-        let (_dir, t_dir) = temp_dir();
+        let (dir, _tmp) = mock_store_dirs().await;
 
         let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
 
-        let tel = Telemetry::from_config(client, &configs, t_dir).await;
+        let tel = Telemetry::from_config(client, &configs, &dir).await;
 
         let system_status_config = tel.configs.get(&TelemetryInterface::SystemStatus).unwrap();
 
@@ -537,11 +534,11 @@ pub(crate) mod tests {
             period: Some(10),
         }];
 
-        let (_dir, t_dir) = temp_dir();
+        let (dir, _tmp) = mock_store_dirs().await;
 
         let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
 
-        let mut tel = Telemetry::from_config(client, &configs, t_dir.clone()).await;
+        let mut tel = Telemetry::from_config(client, &configs, &dir).await;
 
         let events = [
             TelemetryEvent {
@@ -567,7 +564,7 @@ pub(crate) mod tests {
         assert!(config.period.is_overwritten());
         assert_eq!(*config.period.get(), Duration::from_secs(30));
 
-        let telemetry_repo = FileStateRepository::new(&t_dir, TELEMETRY_PATH);
+        let telemetry_repo = FileStateRepository::new(dir.store_dir(), TELEMETRY_PATH);
         let saved_config: Vec<TelemetryInterfaceArgs> = telemetry_repo.read().await.unwrap();
 
         assert_eq!(saved_config.len(), 1);
@@ -586,7 +583,7 @@ pub(crate) mod tests {
             period: Some(10),
         }];
 
-        let (_dir, t_dir) = temp_dir();
+        let (dir, _tmp) = mock_store_dirs().await;
         let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
         let mut seq = Sequence::new();
 
@@ -596,7 +593,7 @@ pub(crate) mod tests {
             .in_sequence(&mut seq)
             .returning(MockDeviceClient::new);
 
-        let mut tel = Telemetry::from_config(client, &configs, t_dir.clone()).await;
+        let mut tel = Telemetry::from_config(client, &configs, &dir).await;
 
         let events = [
             TelemetryEvent {
@@ -622,7 +619,7 @@ pub(crate) mod tests {
         assert!(!config.period.is_overwritten());
         assert_eq!(*config.period.get(), Duration::from_secs(10));
 
-        let telemetry_repo = FileStateRepository::new(&t_dir, TELEMETRY_PATH);
+        let telemetry_repo = FileStateRepository::new(dir.store_dir(), TELEMETRY_PATH);
         let saved_config: Vec<TelemetryInterfaceArgs> = telemetry_repo.read().await.unwrap();
 
         assert!(saved_config.is_empty());
@@ -720,7 +717,7 @@ pub(crate) mod tests {
             client
         };
 
-        let (mut telemetry, _dir) = mock_telemetry(client);
+        let (mut telemetry, _dir) = mock_telemetry(client).await;
 
         telemetry.initial_telemetry().await;
     }

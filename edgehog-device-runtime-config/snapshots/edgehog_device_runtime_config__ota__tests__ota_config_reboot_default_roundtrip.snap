@@ -3,6 +3,7 @@ source: edgehog-device-runtime-config/src/ota.rs
 expression: toml_str
 ---
 enabled = false
+download_directory = "/var/lib/edgenog/download"
 reboot = "default"
 streaming = false
 

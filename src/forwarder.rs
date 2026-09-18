@@ -52,7 +52,7 @@ pub enum ForwarderError {
 }
 
 /// Configuration for the forwarder service.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForwarderArgs {
     /// Flag to enable the forwarder
     pub(crate) enabled: bool,
@@ -160,7 +160,7 @@ impl SessionState {
 
 /// Device forwarder.
 ///
-/// It maintains a collection of tokio task handles, each one identified by a [`Key`] containing
+/// It maintains a collection of tokio task handles, each one identified by a Key containing
 /// the connection information and responsible for providing forwarder functionalities. For
 /// instance, a task could open a remote terminal between the device and a certain host.
 #[derive(Debug)]

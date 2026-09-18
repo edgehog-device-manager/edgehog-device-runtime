@@ -19,6 +19,7 @@
 use astarte_device_sdk::rumqttc::tokio_rustls::rustls;
 use astarte_device_sdk::transport::mqtt::Credential;
 use clap::Parser;
+use edgehog::config::storage::StoreDirs;
 use edgehog::file_transfer::config::FileTransferArgs;
 use edgehog::telemetry::status::hardware_info::HardwareInfo;
 use edgehog::telemetry::status::os_release::{OsInfo, OsRelease};
@@ -41,7 +42,7 @@ use url::Url;
 
 use edgehog::data::connect_store;
 use edgehog::data::device_sdk::DeviceSdkOptions;
-use edgehog::{AstarteOptions, DeviceManagerOptions, Runtime};
+use edgehog::{AstarteOptions, DeviceRuntimeOptions, Runtime};
 
 #[derive(Serialize, Deserialize)]
 struct AstartePayload<T> {
@@ -136,10 +137,13 @@ async fn main() -> color_eyre::Result<()> {
         ignore_ssl: cli.ignore_ssl,
     };
 
-    let device_options = DeviceManagerOptions {
+    let store_directory = StoreDirs::new(store_path.path().to_path_buf())
+        .create()
+        .await?;
+
+    let device_options = DeviceRuntimeOptions {
         astarte_library: AstarteOptions::Sdk(astarte_options.clone()),
-        store_directory: store_path.path().to_path_buf(),
-        download_directory: store_path.path().join("downloads"),
+        store_directory,
         telemetry_config: Vec::new(),
         #[cfg(feature = "containers")]
         containers: edgehog::containers::ContainersArgs::default(),
@@ -149,14 +153,10 @@ async fn main() -> color_eyre::Result<()> {
         service: edgehog_service::config::ServiceArgs::default(),
         #[cfg(target_os = "linux")]
         ota: edgehog::ota::config::OtaArgs::default(),
-        file_transfer: FileTransferArgs::with_store_dir(None, store_path.path()),
+        file_transfer: FileTransferArgs::default(),
     };
-    let device_options = device_options
-        .setup_dirs()
-        .await
-        .wrap_err("error while setting up directories")?;
 
-    let store = connect_store(store_path.path())
+    let store = connect_store(&device_options.store_directory)
         .await
         .wrap_err("couldn't connect to the store")?;
 

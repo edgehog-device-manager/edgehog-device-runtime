@@ -95,7 +95,9 @@ tasks:
       - cmd: |
           ./scripts/ci/list-repo-files.sh '*.yaml' '*.json' '*.md' |
             xargs --max-args 1 -P "$(nproc)"  prettier --write
-      - cmd: git diff --exit-code
+      - cmd: |
+          ./scripts/ci/list-repo-files.sh '*.yaml' '*.json' '*.md' | 
+            xargs git diff --exit-code
 
   check-shell:
     desc: "Check statically all the shell files with shellcheck"
@@ -188,7 +190,7 @@ tasks:
     desc: "Check that the protobuf are up to date"
     deps:
       - generate-proto
-    cmd: git diff --exit-code
+    cmd: git diff --exit-code edgehog-device-runtime-proto/src edgehog-device-forwarder-proto/src/
 
   generate-proto:
     desc: "Generates the protobuf definitions"

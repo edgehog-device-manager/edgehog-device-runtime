@@ -20,12 +20,11 @@ use astarte_device_sdk::aggregate::AstarteObject;
 use astarte_device_sdk::astarte_device_error::Error;
 use astarte_device_sdk::chrono::{DateTime, Utc};
 use astarte_device_sdk::store::SqliteStore;
-use astarte_device_sdk::store::sqlite::error::SqliteError;
 use astarte_device_sdk::types::{AstarteData, TypeError};
-use std::path::Path;
-use tracing::{debug, error, info};
+use tracing::{error, info};
 
 use crate::Client;
+use crate::config::storage::StoreDirs;
 
 pub mod device_sdk;
 pub(crate) mod interfaces;
@@ -33,13 +32,9 @@ pub(crate) mod interfaces;
 pub mod message_hub;
 
 /// Connect to the store.
-pub async fn connect_store<P>(store_dir: P) -> Result<SqliteStore, Error<SqliteError>>
-where
-    P: AsRef<Path>,
-{
-    let db_path = store_dir.as_ref().join("database.db");
+pub async fn connect_store(store_dir: &StoreDirs) -> eyre::Result<SqliteStore> {
+    let db_path = store_dir.device_db().await?;
 
-    debug!("connecting to store {}", db_path.display());
     let store = SqliteStore::options().with_db_file(&db_path).await?;
 
     info!("connected to store {}", db_path.display());
@@ -103,15 +98,17 @@ pub(crate) async fn set_property<C>(
 
 #[cfg(test)]
 pub mod tests {
+    use crate::config::storage::tests::mock_store_dirs;
+
     use super::*;
 
     use tempfile::TempDir;
 
     /// Create tmp store and store dir.
     pub async fn create_tmp_store() -> (SqliteStore, TempDir) {
-        let tmp_dir =
-            TempDir::with_prefix("edgehog-tmp-store").expect("failed to create tmp store dir");
-        let store = connect_store(tmp_dir.path())
+        let (store_dir, tmp_dir) = mock_store_dirs().await;
+
+        let store = connect_store(&store_dir)
             .await
             .expect("failed to connect store");
 

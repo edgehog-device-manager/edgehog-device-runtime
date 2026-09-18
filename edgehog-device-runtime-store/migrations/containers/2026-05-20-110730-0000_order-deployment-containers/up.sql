@@ -10,11 +10,12 @@ CREATE TABLE IF NOT EXISTS deployment_containers_v2 (
     UNIQUE (deployment_id, idx)
 );
 
-INSERT INTO deployment_containers_v2 (
-    deployment_id,
-    container_id,
-    idx
-)
+INSERT INTO
+    deployment_containers_v2 (
+        deployment_id,
+        container_id,
+        idx
+    )
 SELECT
     deployment_id,
     container_id,
@@ -36,11 +37,12 @@ CREATE TABLE IF NOT EXISTS deployment_missing_containers_v2 (
     UNIQUE (deployment_id, idx)
 );
 
-INSERT INTO deployment_missing_containers_v2 (
-    deployment_id,
-    container_id,
-    idx
-)
+INSERT INTO
+    deployment_missing_containers_v2 (
+        deployment_id,
+        container_id,
+        idx
+    )
 SELECT
     deployment_id,
     container_id,

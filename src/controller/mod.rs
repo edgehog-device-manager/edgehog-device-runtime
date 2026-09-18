@@ -24,9 +24,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, instrument, trace};
 
 use crate::commands::execute_command;
+#[cfg(any(feature = "file-transfer", feature = "containers"))]
+use crate::config::storage::StoreDirs;
 use crate::telemetry::Telemetry;
 use crate::telemetry::event::TelemetryEvent;
-use crate::{Client, DeviceManagerOptions};
+use crate::{Client, DeviceRuntimeOptions};
 
 #[cfg(all(feature = "zbus", target_os = "linux"))]
 use crate::led_behavior::{LedBlink, LedEvent};
@@ -72,7 +74,7 @@ pub struct Runtime<T> {
 impl<C> Runtime<C> {
     pub async fn new(
         tasks: &mut JoinSet<eyre::Result<()>>,
-        opts: DeviceManagerOptions,
+        opts: DeviceRuntimeOptions,
         client: C,
         cancel: CancellationToken,
     ) -> eyre::Result<Self>
@@ -134,7 +136,7 @@ impl<C> Runtime<C> {
         let telemetry = Telemetry::from_config(
             client.clone(),
             &opts.telemetry_config,
-            opts.store_directory.clone(),
+            &opts.store_directory,
         )
         .await;
 
@@ -156,33 +158,28 @@ impl<C> Runtime<C> {
             let storage_manager = Self::storage_manager(
                 client.clone(),
                 opts.file_transfer.clone(),
+                &opts.store_directory,
                 tasks,
                 jobs.clone(),
                 std::sync::Arc::clone(&notify_cleanup),
                 cancel.child_token(),
             )
+            .await
             .wrap_err("couldn't initialize storage manager")?;
             let file_transfer = Self::file_transfer(
                 client.clone(),
                 opts.file_transfer,
+                &opts.store_directory,
                 tasks,
                 jobs,
                 notify_cleanup,
                 cancel.child_token(),
             )
+            .await
             .wrap_err("could't initialize file transfer")?;
 
             (storage_manager, file_transfer)
         };
-
-        #[cfg(feature = "service")]
-        Self::setup_service(
-            opts.service,
-            tasks,
-            cancel.child_token(),
-            #[cfg(feature = "containers")]
-            container_handle,
-        );
 
         #[cfg(feature = "forwarder")]
         // Initialize the forwarder instance
@@ -208,9 +205,10 @@ impl<C> Runtime<C> {
     }
 
     #[cfg(feature = "file-transfer")]
-    fn storage_manager(
+    async fn storage_manager(
         device: C,
         config: crate::file_transfer::config::FileTransferArgs,
+        store_dir: &StoreDirs,
         tasks: &mut JoinSet<eyre::Result<()>>,
         jobs: crate::jobs::Queue,
         notify_cleanup: std::sync::Arc<tokio::sync::Notify>,
@@ -229,9 +227,11 @@ impl<C> Runtime<C> {
 
         let (storage_tx, storage_rx) = tokio::sync::mpsc::channel(EVENT_BUFFER);
 
+        let storage_dir = store_dir.file_store(config.storage_dir.clone()).await?;
+
         tasks.spawn(
             crate::storage::StorageTask::new(
-                config,
+                storage_dir,
                 jobs.clone(),
                 std::sync::Arc::clone(&notify_cleanup),
                 device.clone(),
@@ -246,9 +246,10 @@ impl<C> Runtime<C> {
     }
 
     #[cfg(feature = "file-transfer")]
-    fn file_transfer(
+    async fn file_transfer(
         device: C,
         config: crate::file_transfer::config::FileTransferArgs,
+        store_dir: &StoreDirs,
         tasks: &mut JoinSet<eyre::Result<()>>,
         jobs: crate::jobs::Queue,
         notify_cleanup: std::sync::Arc<tokio::sync::Notify>,
@@ -278,11 +279,14 @@ impl<C> Runtime<C> {
 
         let (progress_tx, progress_rx) = tokio::sync::watch::channel(None);
 
+        let storage_dir = store_dir.file_store(config.storage_dir.clone()).await?;
+
         tasks.spawn(ProgressTracker::create(device.clone()).run(progress_rx, cancel.clone()));
         tasks.spawn(
             FileTransfer::create(
                 jobs.clone(),
                 config,
+                storage_dir,
                 device.clone(),
                 progress_tx,
                 notify_cleanup,
@@ -348,59 +352,6 @@ impl<C> Runtime<C> {
         tasks.spawn(forwarder.run(forwarder_rx, cancel));
 
         Some(forwarder_tx)
-    }
-
-    #[cfg(feature = "service")]
-    fn setup_service(
-        config: edgehog_service::config::ServiceArgs,
-        tasks: &mut JoinSet<eyre::Result<()>>,
-        cancel: CancellationToken,
-        #[cfg(feature = "containers")] container_handle: Option<
-            std::sync::Arc<crate::containers::ContainerHandle>,
-        >,
-    ) where
-        C: Client + Clone + Send + Sync + 'static,
-    {
-        if !config.enabled {
-            tracing::debug!("local service not enabled");
-
-            return;
-        }
-
-        let options = match edgehog_service::service::ServiceOptions::try_from(config) {
-            Ok(opt) => opt,
-            Err(err) => {
-                error!(error = format!("{err:#}"), "invalid service options");
-
-                return;
-            }
-        };
-
-        let service = edgehog_service::service::EdgehogService::new(options);
-
-        #[cfg(feature = "containers")]
-        let service = {
-            // The mock doesn't work properly in tests
-            cfg_if::cfg_if! {
-                if #[cfg(test)] {
-                    drop(container_handle);
-                } else {
-                    let mut service = service;
-
-                    service.set_container_handle(container_handle);
-                }
-            }
-
-            service
-        };
-
-        tasks.spawn(async {
-            info!("starting local service");
-
-            service.run(cancel).await?;
-
-            Ok(())
-        });
     }
 
     #[instrument(skip(self))]
@@ -531,10 +482,8 @@ impl<C> Runtime<C> {
     }
 
     #[cfg(any(feature = "file-transfer", feature = "containers"))]
-    async fn store(
-        store_dir: &std::path::Path,
-    ) -> Result<edgehog_store::db::Handle, edgehog_store::db::HandleError> {
-        let db_file = store_dir.join("state.db");
+    async fn store(store_dir: &StoreDirs) -> eyre::Result<edgehog_store::db::Handle> {
+        let db_file = store_dir.state_db().await?;
 
         let store = edgehog_store::db::Handle::open(&db_file).await?;
 

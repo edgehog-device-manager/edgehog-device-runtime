@@ -4,5 +4,8 @@ expression: toml_str
 ---
 enabled = true
 
+[config]
+wait_for_first = true
+
 [listener]
 unix = "/tmp/edgehog-device-runtime.sock"

@@ -18,7 +18,7 @@
 
 //! Configuration for the file-transfer service.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use edgehog_config::file_transfer::{FileTransferConfig, Percentage};
 
@@ -28,26 +28,34 @@ pub const DEFAULT_MAX_FREE_PERCENTAGE: Percentage = Percentage::new(20).unwrap()
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTransferArgs {
     pub(crate) enabled: bool,
-    pub(crate) storage_dir: PathBuf,
+    pub(crate) storage_dir: Option<PathBuf>,
     pub(crate) storage_reserved: Percentage,
 }
 
-impl FileTransferArgs {
-    /// Converts a configuration to the arguments to start the file transfer
-    pub fn with_store_dir(config: Option<FileTransferConfig>, store_dir: &Path) -> Self {
-        let config = config.unwrap_or_default();
+impl Default for FileTransferArgs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            storage_dir: None,
+            storage_reserved: DEFAULT_MAX_FREE_PERCENTAGE,
+        }
+    }
+}
+
+impl From<Option<FileTransferConfig>> for FileTransferArgs {
+    fn from(value: Option<FileTransferConfig>) -> Self {
+        let Some(config) = value else {
+            return Self::default();
+        };
 
         let enabled = config.enabled.unwrap_or(true);
-        let storage_dir = config
-            .storage_dir
-            .unwrap_or_else(|| store_dir.join("file-store"));
         let storage_reserved = config
             .storage_reserved
             .unwrap_or(DEFAULT_MAX_FREE_PERCENTAGE);
 
         Self {
             enabled,
-            storage_dir,
+            storage_dir: config.storage_dir,
             storage_reserved,
         }
     }
@@ -76,5 +84,16 @@ mod tests {
         with_insta!({
             insta::assert_snapshot!(toml_str);
         });
+    }
+
+    #[test]
+    fn args_default() {
+        let exp = FileTransferArgs {
+            enabled: true,
+            storage_dir: None,
+            storage_reserved: DEFAULT_MAX_FREE_PERCENTAGE,
+        };
+
+        assert_eq!(FileTransferArgs::default(), exp);
     }
 }

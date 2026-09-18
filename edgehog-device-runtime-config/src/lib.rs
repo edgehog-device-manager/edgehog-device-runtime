@@ -25,9 +25,12 @@
     clippy::todo
 )]
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
+use eyre::Context;
 use serde::{Deserialize, Serialize};
+use tracing::{instrument, trace};
 
 use self::container::ContainersConfig;
 use self::file_transfer::FileTransferConfig;
@@ -46,7 +49,7 @@ pub mod service;
 pub mod telemetry;
 
 /// Configuration file
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFile {
     /// Connection type to use to connect with Astarte.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,10 +84,44 @@ pub struct ConfigFile {
     pub store_directory: Option<PathBuf>,
     /// Download directory for the OTA updates
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[deprecated(note = "the download directory in the OtaConfig should be preferred")]
     pub download_directory: Option<PathBuf>,
     /// Configuration for the telemetries to send to Astarte.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telemetry_config: Option<Vec<TelemetryInterfaceConfig>>,
+}
+
+impl ConfigFile {
+    /// Reads and parses the configuration file
+    #[instrument(skip_all, fields(path = %path.as_ref().display()))]
+    pub async fn read(path: impl AsRef<Path>) -> eyre::Result<Option<ConfigFile>> {
+        match tokio::fs::read_to_string(path).await {
+            Ok(content) => {
+                let config = toml::from_str(&content).wrap_err("couldn't parse the config file")?;
+
+                Ok(Some(config))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                trace!("config file not found");
+
+                Ok(None)
+            }
+            Err(error) => Err(error).wrap_err("couldn't read the file"),
+        }
+    }
+
+    /// Reads and merges a configuration file
+    #[instrument]
+    pub async fn read_and_merge(&mut self, path: PathBuf) -> eyre::Result<()> {
+        match Self::read(path).await? {
+            Some(config) => {
+                self.merge(config);
+
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 impl Mergiable for ConfigFile {
@@ -101,6 +138,7 @@ impl Mergiable for ConfigFile {
             #[expect(deprecated)]
             interfaces_directory,
             store_directory,
+            #[expect(deprecated)]
             download_directory,
             telemetry_config,
         } = value;
@@ -118,7 +156,10 @@ impl Mergiable for ConfigFile {
             self.interfaces_directory = interfaces_directory.or(self.interfaces_directory.take());
         }
         self.store_directory = store_directory.or(self.store_directory.take());
-        self.download_directory = download_directory.or(self.download_directory.take());
+        #[expect(deprecated)]
+        {
+            self.download_directory = download_directory.or(self.download_directory.take());
+        }
         self.telemetry_config.merge(telemetry_config);
     }
 }
@@ -152,7 +193,6 @@ mod tests {
 
     use super::*;
 
-    #[expect(deprecated)]
     pub(crate) fn mock_config_file() -> ConfigFile {
         ConfigFile {
             astarte_library: Some(AstarteLibrary::AstarteDeviceSdk),
@@ -163,8 +203,10 @@ mod tests {
             ota: ota::tests::mock_ota_config(),
             file_transfer: file_transfer::tests::mock_file_transfer_config(),
             forwarder: forwarder::tests::mock_forwarder_config(),
+            #[expect(deprecated)]
             interfaces_directory: None,
             store_directory: Some(PathBuf::from("/var/lib/edgehog")),
+            #[expect(deprecated)]
             download_directory: Some(PathBuf::from("/var/lib/edgehog/download")),
             telemetry_config: telemetry::tests::mock_telemetry_interface_config().map(|t| vec![t]),
         }
@@ -298,6 +340,7 @@ mod tests {
             #[expect(deprecated)]
             interfaces_directory: None,
             store_directory: Some(PathBuf::from("/opt/edgehog/store")),
+            #[expect(deprecated)]
             download_directory: Some(PathBuf::from("/var/lib/edgehog/download")),
             telemetry_config: Some(vec![TelemetryInterfaceConfig {
                 interface_name: "io.edgehog.devicemanager.SystemStatus".to_string(),
