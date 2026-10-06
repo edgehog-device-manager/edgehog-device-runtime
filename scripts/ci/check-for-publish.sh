@@ -49,6 +49,7 @@ pkgsFiles=$(
         <(listPackage "e2e-test-forwarder") \
         <(listPackage "e2e-test-forwarder") \
         <(listPackage "edgehog-device-forwarder-proto") \
+        <(listPackage "edgehog-device-runtime-config") \
         <(listPackage "edgehog-device-runtime-containers") \
         <(listPackage "edgehog-device-runtime-forwarder") \
         <(listPackage "edgehog-device-runtime-proto") \
