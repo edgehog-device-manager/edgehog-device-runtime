@@ -60,6 +60,8 @@ pub(crate) struct Deployment {
     pub(crate) file_binds: FxHashSet<Uuid>,
     pub(crate) env_files: FxHashSet<Uuid>,
     pub(crate) network_options: FxHashSet<Uuid>,
+    pub(crate) secrets: FxHashSet<Uuid>,
+    pub(crate) secret_refs: FxHashSet<Uuid>,
 }
 
 impl<D> Resource<D> for Deployment
@@ -110,7 +112,7 @@ mod tests {
     use super::*;
 
     struct TestFixture {
-        _tempdir: TempDir,
+        tempdir: TempDir,
         client: Docker,
         device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
         store: StateStore,
@@ -134,7 +136,7 @@ mod tests {
         store.create_deployment(deployment).await.unwrap();
 
         TestFixture {
-            _tempdir: tempdir,
+            tempdir,
             client,
             device,
             store,
@@ -159,6 +161,7 @@ mod tests {
             store: &mut fixture.store,
             device: &mut fixture.device,
             client: &fixture.client,
+            store_dir: fixture.tempdir.path(),
         };
 
         Deployment::publish(&mut ctx).await.unwrap();
@@ -183,6 +186,7 @@ mod tests {
             store: &mut fixture.store,
             device: &mut fixture.device,
             client: &fixture.client,
+            store_dir: fixture.tempdir.path(),
         };
 
         Deployment::unset(&mut ctx).await.unwrap();

@@ -116,7 +116,12 @@ where
 
     let service = ContainerService {
         config,
-        service: Service::new(client.clone(), device.clone(), state_store.clone()),
+        service: Service::new(
+            client.clone(),
+            device.clone(),
+            state_store.clone(),
+            store_dir,
+        ),
         op_lock: Arc::clone(&op_lock),
     };
     let receiver = ContainerReceiver {
