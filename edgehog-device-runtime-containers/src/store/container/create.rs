@@ -931,13 +931,18 @@ pub(crate) mod tests {
     use crate::requests::image::CreateImage;
     use crate::requests::image::tests::create_image_req;
     use crate::requests::network::tests::create_network_req;
+    use crate::requests::secret::tests::create_secret_req;
+    use crate::requests::secret_ref::tests::create_secret_ref_req;
     use crate::requests::volume::tests::create_volume_req;
     use crate::resource::container::ContainerResource;
     use crate::resource::env_file::EnvFileResource;
     use crate::resource::file_bind::FileBindResource;
+    use crate::resource::secret_ref::SecretRefResource;
     use crate::store::container::tests::find_container;
     use crate::store::env_file::tests::env_file_to_store;
     use crate::store::file_bind::tests::file_bind_to_store;
+    use crate::store::secret::tests::secret_to_store;
+    use crate::store::secret_ref::tests::secret_ref_to_store;
 
     use super::*;
 
@@ -1018,6 +1023,8 @@ pub(crate) mod tests {
         );
 
         let container_id = container.id.0;
+        let secret = create_secret_req(deployment_id);
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret.id.0);
 
         store.create_image(image.clone()).await.unwrap();
         store.create_volume(volume).await.unwrap();
@@ -1026,11 +1033,13 @@ pub(crate) mod tests {
         store.create_device_request(device_request).await.unwrap();
         store.create_file_bind(file_bind.clone()).await.unwrap();
         store.create_env_file(env_file.clone()).await.unwrap();
+        store.create_secret(secret.clone()).await.unwrap();
 
         store
             .create_container(Box::new(container.clone()))
             .await
             .unwrap();
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
 
         let exp = stored_container_full(container_id, &image);
         let res = find_container(&store, container.id.0).await.unwrap();
@@ -1043,6 +1052,10 @@ pub(crate) mod tests {
             create_container_resource(&container),
             vec![FileBindResource::new(file_bind_to_store(file_bind))],
             vec![EnvFileResource::new(env_file_to_store(env_file))],
+            vec![SecretRefResource::new(
+                secret_ref_to_store(secret_ref),
+                secret_to_store(secret),
+            )],
         );
 
         assert_eq!(res, exp);

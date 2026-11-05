@@ -18,7 +18,11 @@
 
 //! Conversions between rust and SQLITE/database types.
 
-use std::{borrow::Borrow, fmt::Display, ops::Deref};
+use std::{
+    borrow::Borrow,
+    fmt::Display,
+    ops::{Deref, DerefMut},
+};
 
 use diesel::{
     backend::Backend,
@@ -195,6 +199,47 @@ impl<const UNSET: i64> ToSql<BigInt, Sqlite> for QuotaValue<UNSET> {
     }
 }
 
+/// Value for an [`u32`] stored as i64 in SQLite
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, FromSqlRow, AsExpression)]
+#[diesel(sql_type = BigInt)]
+#[repr(transparent)]
+pub struct SqlU32(pub u32);
+
+impl Deref for SqlU32 {
+    type Target = u32;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for SqlU32 {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl FromSql<BigInt, Sqlite> for SqlU32 {
+    fn from_sql(bytes: <Sqlite as Backend>::RawValue<'_>) -> diesel::deserialize::Result<Self> {
+        let value = i64::from_sql(bytes)?;
+
+        u32::try_from(value).map(Self).map_err(Into::into)
+    }
+}
+
+impl ToSql<BigInt, Sqlite> for SqlU32 {
+    fn to_sql<'b>(
+        &'b self,
+        out: &mut diesel::serialize::Output<'b, '_, Sqlite>,
+    ) -> diesel::serialize::Result {
+        let val = i64::from(self.0);
+
+        out.set_value(val);
+
+        Ok(IsNull::No)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -232,6 +277,32 @@ mod tests {
             let res = Swappiness::try_new(case);
 
             assert_eq!(res, exp);
+        }
+    }
+
+    #[test]
+    fn should_roundtrip_sql_u32() {
+        use diesel::{Connection, IntoSql, RunQueryDsl, SqliteConnection, select};
+
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+
+        let mut val = SqlU32(0);
+        assert_eq!(*val, 0);
+        *val = 0o444;
+        assert_eq!(*val, 0o444);
+
+        for case in [0_u32, 0o444, u32::MAX] {
+            let res = select(SqlU32(case).into_sql::<BigInt>())
+                .get_result::<SqlU32>(&mut conn)
+                .unwrap();
+
+            assert_eq!(res, SqlU32(case));
+        }
+
+        for invalid in [-1_i64, i64::from(u32::MAX) + 1] {
+            let res = select(invalid.into_sql::<BigInt>()).get_result::<SqlU32>(&mut conn);
+
+            assert!(res.is_err());
         }
     }
 }

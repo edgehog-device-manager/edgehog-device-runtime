@@ -1,6 +1,6 @@
 // This file is part of Edgehog.
 //
-// Copyright 2023, 2024, 2026 SECO Mind Srl
+// Copyright 2023 - 2026 SECO Mind Srl
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // NOTE: this is only temporary for making CI happy
-#![allow(dead_code)]
+#![expect(dead_code)]
 
 use std::marker::Send;
 use std::pin::Pin;
