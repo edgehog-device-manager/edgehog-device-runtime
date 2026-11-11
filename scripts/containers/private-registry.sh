@@ -2,7 +2,7 @@
 
 # This file is part of Edgehog.
 #
-# Copyright 2025 SECO Mind Srl
+# Copyright 2025, 2026 SECO Mind Srl
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -24,6 +24,8 @@ set -exEuo pipefail
 trap 'echo "Exit status $? at line $LINENO from: $BASH_COMMAND"' ERR
 
 authdir=./.tmp/private-registry/auth
+REGISTRY_USERNAME="${REGISTRY_USERNAME:-testuser}"
+REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-testpassword}"
 
 if command -v docker; then
     command="docker"
@@ -39,15 +41,16 @@ mkdir -p $authdir
 # Create htpasswd
 $command run \
     --entrypoint htpasswd \
-    httpd:2 -Bbn testuser testpassword >$authdir/htpasswd
+    httpd:2 -Bbn "$REGISTRY_USERNAME" "$REGISTRY_PASSWORD" >$authdir/htpasswd
+
+$command rm -f registry >/dev/null 2>&1 || true
 
 $command run -d \
     -p 5000:5000 \
-    --restart=always \
+    --restart=on-failure \
     --name registry \
     -v $authdir:/auth \
     -e "REGISTRY_AUTH=htpasswd" \
     -e "REGISTRY_AUTH_HTPASSWD_REALM=Registry Realm" \
     -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
-    --replace \
     registry:3

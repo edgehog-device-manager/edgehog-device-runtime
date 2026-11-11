@@ -18,14 +18,14 @@
 
 //! Configure the Edgehog Container service.
 
-use std::num::NonZeroU64;
-
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
+use std::path::PathBuf;
 
 use crate::{Mergiable, Percentage};
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersConfig {
     /// Flag to enable the container service
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +36,11 @@ pub struct ContainersConfig {
     /// Maximum number of retries for the initialization of the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<usize>,
+    /// Optional path to a PEM certificate bundle whose X.509 certificates (trusted CAs and
+    /// `codeSigning` leaf certificates) are loaded into the truststore and reported to Edgehog
+    /// for `SignedBy` image policies
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truststore: Option<PathBuf>,
     /// Configuration for periodic container housekeeping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub housekeeping: Option<HousekeepingConfig>,
@@ -50,6 +55,7 @@ impl Mergiable for ContainersConfig {
             enabled,
             required,
             max_retries,
+            truststore,
             housekeeping,
             policies,
         } = value;
@@ -57,6 +63,7 @@ impl Mergiable for ContainersConfig {
         self.enabled = enabled.or(self.enabled);
         self.required = required.or(self.required);
         self.max_retries = max_retries.or(self.max_retries);
+        self.truststore = truststore.or(self.truststore.take());
         self.housekeeping.merge(housekeeping);
         self.policies.merge(policies);
     }
@@ -141,6 +148,7 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: Some(true),
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
             housekeeping: mock_housekeeping_config(),
             policies: mock_default_policies(),
         })
@@ -180,6 +188,7 @@ pub(crate) mod tests {
             enabled: Some(false),
             required: None,
             max_retries: None,
+            truststore: None,
             housekeeping: None,
             policies: None,
         };
@@ -200,6 +209,7 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
             housekeeping: Some(HousekeepingConfig {
                 enabled: Some(true),
                 interval_secs: NonZeroU64::new(3600),
@@ -210,10 +220,11 @@ pub(crate) mod tests {
             }),
         };
 
-        let override_cfg = ContainersConfig {
+        let preserve_truststore = ContainersConfig {
             enabled: None,
             required: Some(false),
             max_retries: Some(5),
+            truststore: None,
             housekeeping: Some(HousekeepingConfig {
                 enabled: None,
                 interval_secs: NonZeroU64::new(900),
@@ -228,6 +239,7 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: Some(false),
             max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
             housekeeping: Some(HousekeepingConfig {
                 enabled: Some(true),
                 interval_secs: NonZeroU64::new(900),
@@ -238,7 +250,29 @@ pub(crate) mod tests {
             }),
         };
 
-        base.merge(override_cfg);
+        base.merge(preserve_truststore);
+
+        assert_eq!(base, exp);
+
+        base.merge(ContainersConfig {
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            ..Default::default()
+        });
+
+        let exp = ContainersConfig {
+            enabled: Some(true),
+            required: Some(false),
+            max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            housekeeping: Some(HousekeepingConfig {
+                enabled: Some(true),
+                interval_secs: NonZeroU64::new(900),
+                storage_reserved: Percentage::new(15),
+            }),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
+        };
 
         assert_eq!(base, exp);
     }

@@ -272,6 +272,7 @@ mod tests {
                 enabled: Some(true),
                 required: Some(false),
                 max_retries: Some(5),
+                truststore: None,
                 housekeeping: None,
                 policies: None,
             }),

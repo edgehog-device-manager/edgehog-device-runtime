@@ -266,6 +266,7 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            truststore: None,
             housekeeping: None,
             policies: None,
         });
@@ -274,6 +275,7 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            truststore: None,
             housekeeping: None,
             policies: None,
         });
@@ -283,6 +285,7 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: None,
+            truststore: None,
             housekeeping: None,
             policies: None,
         }));
@@ -290,6 +293,7 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: Some(1),
+            truststore: None,
             housekeeping: None,
             policies: None,
         });
@@ -300,6 +304,7 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            truststore: None,
             housekeeping: None,
             policies: None,
         }));
@@ -307,6 +312,7 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            truststore: None,
             housekeeping: None,
             policies: None,
         });
@@ -327,6 +333,7 @@ mod tests {
                 enabled: Some(false),
                 required: None,
                 max_retries: Some(10),
+                truststore: None,
                 housekeeping: None,
                 policies: None,
             }),
@@ -347,6 +354,7 @@ mod tests {
                 enabled: Some(false),
                 required: Some(true),
                 max_retries: Some(10),
+                truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
                 housekeeping: container::tests::mock_housekeeping_config(),
                 policies: container::tests::mock_default_policies(),
             }),
