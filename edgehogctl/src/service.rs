@@ -273,6 +273,7 @@ mod tests {
                 required: Some(false),
                 max_retries: Some(5),
                 housekeeping: None,
+                policies: None,
             }),
             service: None,
             ota: Some(CfgOta {

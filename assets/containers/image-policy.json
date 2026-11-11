@@ -1,0 +1,134 @@
+{
+  "events": [
+    {
+      "interface": "io.edgehog.devicemanager.apps.ImagePolicy",
+      "path": "/policy/7e59ad64326bc321517fb6fc6586de5ee149178394d9edfa2a877176cdf6fad5/repository",
+      "data": "docker.io/library/nginx"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.ImagePolicy",
+      "path": "/policy/7e59ad64326bc321517fb6fc6586de5ee149178394d9edfa2a877176cdf6fad5/type",
+      "data": "Reject"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateImageRequest",
+      "path": "/image",
+      "data": {
+        "id": "3815219b-811c-4458-a31c-15a89b1b4808",
+        "deploymentId": "3e1672a6-db70-4468-8b45-58dd90b8627f",
+        "reference": "docker.io/library/httpd:alpine",
+        "registryAuth": "",
+        "pullPolicy": "Always"
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateImageRequest",
+      "path": "/image",
+      "data": {
+        "id": "7fd1aa2c-c85c-4ee8-9127-9d2a22190075",
+        "deploymentId": "c58ac09a-0b7b-4e7f-8a53-6c516209457c",
+        "reference": "docker.io/library/nginx:stable-alpine-slim",
+        "registryAuth": "",
+        "pullPolicy": "Always"
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateContainerRequest",
+      "path": "/container",
+      "data": {
+        "id": "32c8a4e8-a252-410c-b15c-c6a3aee36696",
+        "deploymentId": "3e1672a6-db70-4468-8b45-58dd90b8627f",
+        "imageId": "3815219b-811c-4458-a31c-15a89b1b4808",
+        "networkIds": [],
+        "volumeIds": [],
+        "deviceMappingIds": [],
+        "hostname": "",
+        "restartPolicy": "",
+        "env": [],
+        "binds": [],
+        "portBindings": ["9000:80"],
+        "networkMode": "bridge",
+        "extraHosts": ["host.docker.internal:host-gateway"],
+        "capAdd": ["CAP_CHOWN"],
+        "capDrop": ["CAP_KILL"],
+        "cpuPeriod": -1,
+        "cpuQuota": -1,
+        "cpuRealtimePeriod": -1,
+        "cpuRealtimeRuntime": -1,
+        "memory": -1,
+        "memoryReservation": -2,
+        "memorySwap": -2,
+        "memorySwappiness": -1,
+        "volumeDriver": "local",
+        "storageOptKeys": [],
+        "storageOptValues": [],
+        "readOnlyRootfs": false,
+        "tmpfsPaths": [],
+        "tmpfsOptions": [],
+        "privileged": false
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateContainerRequest",
+      "path": "/container",
+      "data": {
+        "id": "55517251-1570-4f80-a711-1f45a18be213",
+        "deploymentId": "c58ac09a-0b7b-4e7f-8a53-6c516209457c",
+        "imageId": "7fd1aa2c-c85c-4ee8-9127-9d2a22190075",
+        "networkIds": [],
+        "volumeIds": [],
+        "deviceMappingIds": [],
+        "hostname": "",
+        "restartPolicy": "",
+        "env": [],
+        "binds": [],
+        "portBindings": ["9001:80"],
+        "networkMode": "bridge",
+        "extraHosts": ["host.docker.internal:host-gateway"],
+        "capAdd": ["CAP_CHOWN"],
+        "capDrop": ["CAP_KILL"],
+        "cpuPeriod": -1,
+        "cpuQuota": -1,
+        "cpuRealtimePeriod": -1,
+        "cpuRealtimeRuntime": -1,
+        "memory": -1,
+        "memoryReservation": -2,
+        "memorySwap": -2,
+        "memorySwappiness": -1,
+        "volumeDriver": "local",
+        "storageOptKeys": [],
+        "storageOptValues": [],
+        "readOnlyRootfs": false,
+        "tmpfsPaths": [],
+        "tmpfsOptions": [],
+        "privileged": false
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateDeploymentRequest",
+      "path": "/deployment",
+      "data": {
+        "id": "3e1672a6-db70-4468-8b45-58dd90b8627f",
+        "containers": ["32c8a4e8-a252-410c-b15c-c6a3aee36696"]
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateDeploymentRequest",
+      "path": "/deployment",
+      "data": {
+        "id": "c58ac09a-0b7b-4e7f-8a53-6c516209457c",
+        "containers": ["55517251-1570-4f80-a711-1f45a18be213"]
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.DeploymentCommand",
+      "path": "/3e1672a6-db70-4468-8b45-58dd90b8627f/command",
+      "data": "Start"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.DeploymentCommand",
+      "path": "/c58ac09a-0b7b-4e7f-8a53-6c516209457c/command",
+      "data": "Start"
+    }
+  ]
+}

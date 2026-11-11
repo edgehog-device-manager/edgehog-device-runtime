@@ -24,6 +24,9 @@ enabled = true
 interval_secs = 1800
 storage_reserved = 25
 
+[containers.policies]
+default = "Reject"
+
 [service]
 enabled = true
 

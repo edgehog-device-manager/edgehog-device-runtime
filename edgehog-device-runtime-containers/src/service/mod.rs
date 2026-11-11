@@ -30,6 +30,7 @@ use tracing::{debug, error, info, instrument};
 use uuid::Uuid;
 
 use crate::resource::network_options::NetworkOptionsResource;
+use crate::service::image_policy::{ImagePolicyService, PolicySnapshot};
 use crate::{
     Docker,
     error::DockerError,
@@ -37,10 +38,14 @@ use crate::{
         DatastreamEvent,
         deployment::{DeploymentEvent, DeploymentEventStatus},
     },
-    properties::{AvailableProp, Client, deployment::AvailableDeployment},
+    properties::{
+        AvailableProp, Client, PropertyError, deployment::AvailableDeployment,
+        image::AvailableImage,
+    },
     requests::{
         ReqError,
         deployment::{CommandValue, DeploymentCommand, DeploymentUpdate},
+        image_policy::ImagePolicy,
         volume::{self, VolumeCommand},
     },
     resource::{
@@ -56,6 +61,7 @@ use crate::{
 use self::events::ContainerEvent;
 
 pub mod events;
+pub mod image_policy;
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -80,6 +86,8 @@ pub enum ServiceError {
         /// Error message for the update
         message: String,
     },
+    /// couldn't send or unset a property
+    Property(#[from] PropertyError),
 }
 
 impl<T> From<T> for ServiceError
@@ -101,6 +109,7 @@ pub struct Service<D> {
     device: D,
     store: StateStore,
     store_dir: PathBuf,
+    policies: ImagePolicyService,
 }
 
 impl<D> Service<D> {
@@ -111,12 +120,14 @@ impl<D> Service<D> {
         device: D,
         store: StateStore,
         store_dir: impl Into<PathBuf>,
+        policies: ImagePolicyService,
     ) -> Self {
         Self {
             client,
             device,
             store,
             store_dir: store_dir.into(),
+            policies,
         }
     }
 
@@ -125,8 +136,9 @@ impl<D> Service<D> {
             id: id.into(),
             store: &mut self.store,
             device: &mut self.device,
-            client: &mut self.client,
+            client: &self.client,
             store_dir: &self.store_dir,
+            policies: &self.policies,
         }
     }
 
@@ -136,6 +148,9 @@ impl<D> Service<D> {
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
+        if self.policies.sync_image_policies(&mut self.device).await? {
+            self.reevaluate_pulled_images(None).await;
+        }
         self.publish_received().await?;
 
         // Delete and stop must be before the start to ensure the ports and other resources are
@@ -315,6 +330,9 @@ impl<D> Service<D> {
                 self.refresh(id).await;
             }
             ContainerEvent::VolumeCmd(cmd) => self.handle_volume_command(cmd).await,
+            ContainerEvent::ImagePolicy(policy) => {
+                self.handle_image_policy(policy).await;
+            }
         }
     }
 
@@ -344,6 +362,59 @@ impl<D> Service<D> {
             error!(error = format!("{:#}", error), "couldn't delete deployment");
 
             return;
+        }
+    }
+
+    #[instrument(skip_all)]
+    async fn handle_image_policy(&mut self, policy: ImagePolicy)
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        if let Some(prev) = self
+            .policies
+            .handle_image_policy(&mut self.device, policy)
+            .await
+        {
+            self.reevaluate_pulled_images(Some(&prev)).await;
+        }
+    }
+
+    /// Re-evaluates already-pulled images against the active [`ImagePolicyService`] and publishes
+    /// `/%{image_id}/verified` on `AvailableImages` for each image whose status changed.
+    #[instrument(skip_all)]
+    async fn reevaluate_pulled_images(&mut self, prev: Option<&PolicySnapshot>)
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let images = match self.store.load_pulled_images().await {
+            Ok(images) => images,
+            Err(err) => {
+                error!(
+                    error = %eyre::Report::new(err),
+                    "couldn't load pulled images to re-evaluate policies"
+                );
+
+                return;
+            }
+        };
+
+        for (id, reference) in images {
+            let verified = self.policies.is_allowed(&reference);
+
+            if prev.is_some_and(|p| p.is_allowed(&reference) == verified) {
+                continue;
+            }
+
+            if let Err(err) = AvailableImage::new(&id)
+                .send_verified(&mut self.device, verified)
+                .await
+            {
+                error!(
+                    error = %eyre::Report::new(err),
+                    %id,
+                    "couldn't publish verified status for image"
+                );
+            }
         }
     }
 
@@ -1047,10 +1118,23 @@ mod tests {
     use super::events::ServiceHandle;
     use super::*;
 
-    async fn mock_service(
+    pub(crate) async fn mock_service(
         tempdir: &TempDir,
         client: Docker,
         device: MockDeviceClient,
+    ) -> (
+        Service<MockDeviceClient>,
+        ServiceHandle<MockDeviceClient>,
+        mpsc::Receiver<ContainerEvent>,
+    ) {
+        mock_service_with_policies(tempdir, client, device, ImagePolicyService::default()).await
+    }
+
+    pub(crate) async fn mock_service_with_policies(
+        tempdir: &TempDir,
+        client: Docker,
+        device: MockDeviceClient,
+        policies: ImagePolicyService,
     ) -> (
         Service<MockDeviceClient>,
         ServiceHandle<MockDeviceClient>,
@@ -1065,40 +1149,18 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
 
         let handle = ServiceHandle::new(device.clone(), store.clone(), tx);
-        let service = Service::new(client, device, store, tempdir.path());
+        let service = Service::new(client, device, store, tempdir.path(), policies);
 
         (service, handle, rx)
     }
 
-    fn expect_image(
+    pub(crate) fn expect_fetch_image(
         id: Uuid,
         reference: &str,
         seq: &mut Sequence,
         device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/pulled").clone()),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/status").clone()),
-                predicate::eq(AstarteData::from(AvailableImageStatus::Received)),
-            )
-            .returning(|_, _, _| Ok(()));
-
         client
             .expect_inspect_image()
             .once()
@@ -1106,67 +1168,29 @@ mod tests {
             .with(predicate::eq(reference.to_string()), predicate::always())
             .returning(|_, _| Err(not_found_response()));
 
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/pulled")),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_image_send(
+            device,
+            seq,
+            AvailableImage::new(&id),
+            AvailableImageStatus::Missing,
+        );
+    }
 
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/status").clone()),
-                predicate::eq(AstarteData::from(AvailableImageStatus::Missing)),
-            )
-            .returning(|_, _, _| Ok(()));
+    pub(crate) fn expect_image(
+        id: Uuid,
+        reference: &str,
+        seq: &mut Sequence,
+        device: &mut MockDeviceClient,
+        client: &mut Docker,
+    ) {
+        expect_status_send(
+            device,
+            seq,
+            AvailableImage::new(&id),
+            AvailableImageStatus::Received,
+        );
 
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/imageId").clone()),
-            )
-            .returning(|_, _| Ok(()));
-
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/repoTags").clone()),
-            )
-            .returning(|_, _| Ok(()));
-
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/repoDigests").clone()),
-            )
-            .returning(|_, _| Ok(()));
-
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/size").clone()),
-            )
-            .returning(|_, _| Ok(()));
+        expect_fetch_image(id, reference, seq, device, client);
     }
 
     fn expect_volume(
@@ -1767,18 +1791,12 @@ mod tests {
             )
             .returning(|_, _, _, _| Ok(()));
 
-        client
-            .expect_inspect_image()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()), predicate::always())
-            .returning(|_, _| Err(not_found_response()));
-
-        expect_available_image_send(
-            &mut device,
+        expect_fetch_image(
+            image.id.0,
+            &image.reference,
             &mut seq,
-            AvailableImage::new(&Uuid::from(image.id)),
-            AvailableImageStatus::Missing,
+            &mut device,
+            &mut client,
         );
 
         expect_status_send(
@@ -1829,6 +1847,7 @@ mod tests {
                     ),
                     ..Default::default()
                 },
+                true,
             ),
             AvailableImageStatus::Pulled,
         );
@@ -2495,18 +2514,12 @@ mod tests {
             )
             .returning(|_, _| Ok(()));
 
-        client
-            .expect_inspect_image()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()), predicate::always())
-            .returning(|_, _| Err(not_found_response()));
-
-        expect_available_image_send(
-            &mut device,
+        expect_fetch_image(
+            image.id.0,
+            &image.reference,
             &mut seq,
-            AvailableImage::new(&Uuid::from(image.id)),
-            AvailableImageStatus::Missing,
+            &mut device,
+            &mut client,
         );
 
         expect_available_image_unset(&mut device, &mut seq, &Uuid::from(image.id));
