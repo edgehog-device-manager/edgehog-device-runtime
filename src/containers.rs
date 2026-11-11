@@ -19,15 +19,16 @@
 use std::sync::Arc;
 
 use astarte_device_sdk::prelude::PropAccess;
-use edgehog_config::container::ContainersConfig;
+use edgehog_config::container::{ContainersConfig, DefaultPolicies, PolicyType};
+use edgehog_containers::properties::image_policy::ContainerPolicy as RuntimeContainerPolicy;
 use edgehog_containers::requests::ContainerRequest;
 use edgehog_containers::service::Service;
 use edgehog_containers::service::events::{ContainerEvent, EventError, ServiceHandle};
+use edgehog_containers::service::image_policy::ImagePolicyService;
 use edgehog_containers::store::StateStore;
 use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
-use eyre::WrapErr;
-use eyre::eyre;
+use eyre::{WrapErr, eyre};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -51,13 +52,15 @@ pub const MAX_INIT_RETRIES: usize = 10;
 pub const CHANNEL_SIZE: usize = 64;
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainersArgs {
     pub(crate) enabled: bool,
     /// Flag to make the container service is required
     required: bool,
     /// Maximum number of retries for the initialization of the service
     max_retries: usize,
+    /// Pulling policy config for containers
+    pub(crate) policies: DefaultPoliciesArgs,
 }
 
 impl Default for ContainersArgs {
@@ -66,6 +69,7 @@ impl Default for ContainersArgs {
             enabled: true,
             required: false,
             max_retries: MAX_INIT_RETRIES,
+            policies: DefaultPoliciesArgs::default(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled,
             required,
             max_retries,
+            policies,
         }) = value
         else {
             return Self::default();
@@ -85,7 +90,30 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled: enabled.unwrap_or(true),
             required: required.unwrap_or(false),
             max_retries: max_retries.unwrap_or(MAX_INIT_RETRIES),
+            policies: DefaultPoliciesArgs::from(policies),
         }
+    }
+}
+
+/// Pulling policies for container registries, allowing a default fallback policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DefaultPoliciesArgs {
+    /// Pulling policy applied when no repository-specific rule matches
+    pub default: RuntimeContainerPolicy,
+}
+
+impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
+    fn from(value: Option<DefaultPolicies>) -> Self {
+        let Some(DefaultPolicies { default }) = value else {
+            return Self::default();
+        };
+
+        let default = match default.unwrap_or_default() {
+            PolicyType::InsecureAcceptAnything => RuntimeContainerPolicy::InsecureAcceptAnything,
+            PolicyType::Reject => RuntimeContainerPolicy::Reject,
+        };
+
+        Self { default }
     }
 }
 
@@ -100,6 +128,8 @@ pub(crate) async fn setup<D>(
 where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
+    let policies = ImagePolicyService::new(config.policies.default);
+
     // Try to connect to docker or fail.
     let client = match Docker::connect().await {
         Ok(client) => client,
@@ -134,7 +164,7 @@ where
 
     let service = ContainerService {
         config,
-        service: Service::new(client.clone(), device.clone(), store.clone()),
+        service: Service::new(client.clone(), device.clone(), store.clone(), policies),
     };
     let receiver = ContainerReceiver {
         handle: ServiceHandle::new(device.clone(), store.clone(), container_tx),
@@ -255,5 +285,50 @@ where
         self.service.on_event(msg).await;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn should_deserialize_empty_containers_config() {
+        let cfg: ContainersConfig = toml::from_str("").unwrap();
+        let args = ContainersArgs::from(Some(cfg));
+
+        assert!(args.enabled);
+        assert!(!args.required);
+        assert_eq!(args.max_retries, MAX_INIT_RETRIES);
+        assert_eq!(args.policies, DefaultPoliciesArgs::default());
+        assert_eq!(
+            args.policies.default,
+            RuntimeContainerPolicy::InsecureAcceptAnything
+        );
+        assert_eq!(ContainersArgs::from(None), ContainersArgs::default());
+    }
+
+    #[test]
+    fn should_deserialize_containers_policy_config() {
+        let raw = r#"
+enabled = true
+
+[policies]
+default = "Reject"
+"#;
+
+        let cfg: ContainersConfig = toml::from_str(raw).unwrap();
+        let args = ContainersArgs::from(Some(cfg));
+
+        assert_eq!(
+            args.policies,
+            DefaultPoliciesArgs {
+                default: RuntimeContainerPolicy::Reject,
+            }
+        );
+
+        let _service = ImagePolicyService::new(args.policies.default);
     }
 }

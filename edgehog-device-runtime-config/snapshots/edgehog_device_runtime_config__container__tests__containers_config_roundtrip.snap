@@ -5,3 +5,6 @@ expression: toml_str
 enabled = true
 required = true
 max_retries = 3
+
+[policies]
+default = "Reject"

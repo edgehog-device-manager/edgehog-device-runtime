@@ -84,6 +84,7 @@ mod tests {
     };
     use crate::requests::deployment::CreateDeployment;
     use crate::requests::{ReqUuid, VecReqUuid};
+    use crate::service::image_policy::ImagePolicyService;
     use crate::store::StateStore;
 
     use super::*;
@@ -93,6 +94,7 @@ mod tests {
         client: Docker,
         device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
         store: StateStore,
+        policies: ImagePolicyService,
         id: Uuid,
     }
 
@@ -117,6 +119,7 @@ mod tests {
             client,
             device,
             store,
+            policies: ImagePolicyService::default(),
             id,
         }
     }
@@ -138,6 +141,7 @@ mod tests {
             store: &mut fixture.store,
             device: &mut fixture.device,
             client: &fixture.client,
+            policies: &fixture.policies,
         };
 
         Deployment::publish(&mut ctx).await.unwrap();
@@ -162,6 +166,7 @@ mod tests {
             store: &mut fixture.store,
             device: &mut fixture.device,
             client: &fixture.client,
+            policies: &fixture.policies,
         };
 
         Deployment::unset(&mut ctx).await.unwrap();

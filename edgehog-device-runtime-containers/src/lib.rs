@@ -42,6 +42,7 @@ pub mod service;
 pub mod stats;
 pub mod store;
 pub mod tracing;
+pub mod util;
 
 #[cfg(feature = "__mock")]
 mod mock;
