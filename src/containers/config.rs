@@ -21,7 +21,8 @@
 use std::num::NonZeroU64;
 
 use edgehog_config::Percentage;
-use edgehog_config::container::{ContainersConfig, HousekeepingConfig};
+use edgehog_config::container::{ContainersConfig, DefaultPolicies, HousekeepingConfig, PolicyType};
+use edgehog_containers::properties::image_policy::ContainerPolicy as RuntimeContainerPolicy;
 
 use crate::fs::DEFAULT_MAX_FREE_PERCENTAGE;
 
@@ -41,6 +42,8 @@ pub struct ContainersArgs {
     pub(crate) max_retries: usize,
     /// Configuration for periodic container housekeeping.
     pub housekeeping: HousekeepingArgs,
+    /// Pulling policy config for containers.
+    pub(crate) policies: DefaultPoliciesArgs,
 }
 
 impl Default for ContainersArgs {
@@ -50,6 +53,7 @@ impl Default for ContainersArgs {
             required: false,
             max_retries: MAX_INIT_RETRIES,
             housekeeping: HousekeepingArgs::default(),
+            policies: DefaultPoliciesArgs::default(),
         }
     }
 }
@@ -61,6 +65,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             required,
             max_retries,
             housekeeping,
+            policies,
         }) = value
         else {
             return Self::default();
@@ -71,7 +76,30 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             required: required.unwrap_or(false),
             max_retries: max_retries.unwrap_or(MAX_INIT_RETRIES),
             housekeeping: HousekeepingArgs::from(housekeeping),
+            policies: DefaultPoliciesArgs::from(policies),
         }
+    }
+}
+
+/// Pulling policies for container registries, allowing a default fallback policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DefaultPoliciesArgs {
+    /// Pulling policy applied when no repository-specific rule matches
+    pub default: RuntimeContainerPolicy,
+}
+
+impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
+    fn from(value: Option<DefaultPolicies>) -> Self {
+        let Some(DefaultPolicies { default }) = value else {
+            return Self::default();
+        };
+
+        let default = match default.unwrap_or_default() {
+            PolicyType::InsecureAcceptAnything => RuntimeContainerPolicy::InsecureAcceptAnything,
+            PolicyType::Reject => RuntimeContainerPolicy::Reject,
+        };
+
+        Self { default }
     }
 }
 
@@ -117,6 +145,7 @@ impl From<Option<HousekeepingConfig>> for HousekeepingArgs {
 
 #[cfg(test)]
 mod tests {
+    use edgehog_containers::service::image_policy::ImagePolicyService;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -132,6 +161,7 @@ mod tests {
                 interval_secs: DEFAULT_HOUSEKEEPING_INTERVAL_SECS,
                 storage_reserved: DEFAULT_MAX_FREE_PERCENTAGE,
             },
+            policies: DefaultPoliciesArgs::default(),
         };
 
         assert_eq!(ContainersArgs::default(), exp);
@@ -149,6 +179,7 @@ mod tests {
                 interval_secs: NonZeroU64::new(60),
                 storage_reserved: Percentage::new(15),
             }),
+            policies: None,
         };
 
         assert_eq!(
@@ -162,6 +193,7 @@ mod tests {
                     interval_secs: NonZeroU64::new(60).unwrap(),
                     storage_reserved: Percentage::new(15).unwrap(),
                 },
+                policies: DefaultPoliciesArgs::default(),
             }
         );
 
@@ -173,6 +205,9 @@ mod tests {
                 enabled: Some(false),
                 interval_secs: NonZeroU64::new(1800),
                 storage_reserved: Percentage::new(25),
+            }),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
             }),
         };
 
@@ -187,7 +222,48 @@ mod tests {
                     interval_secs: NonZeroU64::new(1800).unwrap(),
                     storage_reserved: Percentage::new(25).unwrap(),
                 },
+                policies: DefaultPoliciesArgs {
+                    default: RuntimeContainerPolicy::Reject,
+                },
             }
         );
+    }
+
+    #[test]
+    fn should_deserialize_empty_containers_config() {
+        let cfg: ContainersConfig = toml::from_str("").unwrap();
+        let args = ContainersArgs::from(Some(cfg));
+
+        assert!(args.enabled);
+        assert!(!args.required);
+        assert_eq!(args.max_retries, MAX_INIT_RETRIES);
+        assert_eq!(args.policies, DefaultPoliciesArgs::default());
+        assert_eq!(
+            args.policies.default,
+            RuntimeContainerPolicy::InsecureAcceptAnything
+        );
+        assert_eq!(ContainersArgs::from(None), ContainersArgs::default());
+    }
+
+    #[test]
+    fn should_deserialize_containers_policy_config() {
+        let raw = r#"
+enabled = true
+
+[policies]
+default = "Reject"
+"#;
+
+        let cfg: ContainersConfig = toml::from_str(raw).unwrap();
+        let args = ContainersArgs::from(Some(cfg));
+
+        assert_eq!(
+            args.policies,
+            DefaultPoliciesArgs {
+                default: RuntimeContainerPolicy::Reject,
+            }
+        );
+
+        let _service = ImagePolicyService::new(args.policies.default);
     }
 }

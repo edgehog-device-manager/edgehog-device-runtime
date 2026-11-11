@@ -39,6 +39,9 @@ pub struct ContainersConfig {
     /// Configuration for periodic container housekeeping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub housekeeping: Option<HousekeepingConfig>,
+    /// Pulling policy for various containers
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policies: Option<DefaultPolicies>,
 }
 
 impl Mergiable for ContainersConfig {
@@ -48,12 +51,14 @@ impl Mergiable for ContainersConfig {
             required,
             max_retries,
             housekeeping,
+            policies,
         } = value;
 
         self.enabled = enabled.or(self.enabled);
         self.required = required.or(self.required);
         self.max_retries = max_retries.or(self.max_retries);
         self.housekeeping.merge(housekeeping);
+        self.policies.merge(policies);
     }
 }
 
@@ -85,6 +90,32 @@ impl Mergiable for HousekeepingConfig {
     }
 }
 
+/// Pulling policies for container registries, allowing a default fallback policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultPolicies {
+    /// Pulling policy applied when no repository-specific rule matches
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<PolicyType>,
+}
+
+impl Mergiable for DefaultPolicies {
+    fn merge(&mut self, value: Self) {
+        let Self { default } = value;
+
+        self.default = default.or(self.default);
+    }
+}
+
+/// Policy action applied when pulling container images.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolicyType {
+    /// Accept and pull images without signature verification.
+    #[default]
+    InsecureAcceptAnything,
+    /// Reject pulling images.
+    Reject,
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use astarte_test_utils::with_insta;
@@ -99,6 +130,11 @@ pub(crate) mod tests {
             storage_reserved: Percentage::new(25),
         })
     }
+    pub(crate) fn mock_default_policies() -> Option<DefaultPolicies> {
+        Some(DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        })
+    }
 
     pub(crate) fn mock_containers_config() -> Option<ContainersConfig> {
         Some(ContainersConfig {
@@ -106,6 +142,7 @@ pub(crate) mod tests {
             required: Some(true),
             max_retries: Some(3),
             housekeeping: mock_housekeeping_config(),
+            policies: mock_default_policies(),
         })
     }
 
@@ -144,6 +181,7 @@ pub(crate) mod tests {
             required: None,
             max_retries: None,
             housekeeping: None,
+            policies: None,
         };
 
         let toml_str = toml::to_string_pretty(&exp).unwrap();
@@ -167,6 +205,9 @@ pub(crate) mod tests {
                 interval_secs: NonZeroU64::new(3600),
                 storage_reserved: None,
             }),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::InsecureAcceptAnything),
+            }),
         };
 
         let override_cfg = ContainersConfig {
@@ -178,6 +219,9 @@ pub(crate) mod tests {
                 interval_secs: NonZeroU64::new(900),
                 storage_reserved: Percentage::new(15),
             }),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
         };
 
         let exp = ContainersConfig {
@@ -188,6 +232,9 @@ pub(crate) mod tests {
                 enabled: Some(true),
                 interval_secs: NonZeroU64::new(900),
                 storage_reserved: Percentage::new(15),
+            }),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
             }),
         };
 
@@ -246,6 +293,71 @@ pub(crate) mod tests {
 
         base.merge(override_cfg);
 
+        assert_eq!(base, exp);
+    }
+
+    #[test]
+    fn default_policies_roundtrip() {
+        let exp = mock_default_policies().unwrap();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_empty_roundtrip() {
+        let exp = DefaultPolicies::default();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_insecure_roundtrip() {
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_merge() {
+        let mut base = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+
+        base.merge(DefaultPolicies { default: None });
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+        assert_eq!(base, exp);
+
+        base.merge(DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        });
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        };
         assert_eq!(base, exp);
     }
 }
