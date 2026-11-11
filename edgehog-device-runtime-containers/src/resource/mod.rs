@@ -31,7 +31,7 @@ use crate::{
     Client as Docker,
     error::DockerError,
     properties::{Client, PropertyError},
-    service::image_policy::ImagePolicyService,
+    service::{image_policy::ImagePolicyService, sigstore::SignatureError},
     store::{StateStore, StoreError},
 };
 
@@ -79,6 +79,16 @@ pub enum ResourceError {
         id: Uuid,
         /// Reference of the rejected image
         reference: String,
+    },
+    /// signature verification failed for image {reference} with id {id}
+    SignatureVerificationFailed {
+        /// Id of the image resource
+        id: Uuid,
+        /// Reference of the image
+        reference: String,
+        /// Underlying signature verification failure
+        #[source]
+        source: Box<SignatureError>,
     },
 }
 

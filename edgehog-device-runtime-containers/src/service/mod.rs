@@ -44,6 +44,7 @@ use crate::{
         ReqError,
         deployment::{CommandValue, DeploymentCommand, DeploymentUpdate},
         image_policy::ImagePolicy,
+        public_key::PublicKey,
         volume::{self, VolumeCommand},
     },
     resource::{
@@ -60,6 +61,7 @@ use self::events::ContainerEvent;
 
 pub mod events;
 pub mod image_policy;
+pub mod sigstore;
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -132,9 +134,14 @@ impl<D> Service<D> {
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
-        if self.policies.sync_image_policies(&mut self.device).await? {
+        if self
+            .policies
+            .sync_policies_and_keys(&mut self.device)
+            .await?
+        {
             self.reevaluate_pulled_images(None).await;
         }
+
         self.publish_received().await?;
 
         // Delete and stop must be before the start to ensure the ports and other resources are
@@ -300,6 +307,9 @@ impl<D> Service<D> {
             ContainerEvent::ImagePolicy(policy) => {
                 self.handle_image_policy(policy).await;
             }
+            ContainerEvent::PublicKey(key) => {
+                self.handle_public_key(key).await;
+            }
         }
     }
 
@@ -327,8 +337,6 @@ impl<D> Service<D> {
             let error = eyre::Report::new(err);
 
             error!(error = format!("{:#}", error), "couldn't delete deployment");
-
-            return;
         }
     }
 
@@ -366,9 +374,51 @@ impl<D> Service<D> {
         };
 
         for (id, reference) in images {
-            let verified = self.policies.is_allowed(&reference);
+            if prev.is_some_and(|p| p.has_same_policy(&self.policies, &reference)) {
+                continue;
+            }
 
-            if prev.is_some_and(|p| p.is_allowed(&reference) == verified) {
+            let cur_policy = self.policies.effective_policy_for(&reference);
+            let verified = match cur_policy.static_verified() {
+                Some(v) => v,
+                None => {
+                    let Some(mut img_res) = (match self.store.find_image(id).await {
+                        Ok(res) => res,
+                        Err(err) => {
+                            error!(
+                                error = format!("{:#}", eyre::Report::new(err)),
+                                %id,
+                                "couldn't load stored image during policy re-evaluation"
+                            );
+                            continue;
+                        }
+                    }) else {
+                        continue;
+                    };
+
+                    match img_res.image.inspect(&self.client).await {
+                        Ok(Some(inspect)) => {
+                            self.policies
+                                .verify_pulled_image(&img_res.image, &inspect)
+                                .await
+                        }
+                        Ok(None) => continue,
+                        Err(err) => {
+                            error!(
+                                error = format!("{:#}", eyre::Report::new(err)),
+                                %id,
+                                "couldn't inspect pulled image during policy re-evaluation"
+                            );
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            if prev
+                .and_then(|p| p.effective_policy_for(&reference).static_verified())
+                .is_some_and(|old_v| old_v == verified)
+            {
                 continue;
             }
 
@@ -382,6 +432,16 @@ impl<D> Service<D> {
                     "couldn't publish verified status for image"
                 );
             }
+        }
+    }
+
+    #[instrument(skip_all)]
+    async fn handle_public_key(&mut self, key: PublicKey)
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        if let Some(prev) = self.policies.handle_public_key(&mut self.device, key).await {
+            self.reevaluate_pulled_images(Some(&prev)).await;
         }
     }
 

@@ -16,6 +16,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use astarte_device_sdk::prelude::PropAccess;
@@ -24,6 +25,7 @@ use edgehog_containers::requests::ContainerRequest;
 use edgehog_containers::service::Service;
 use edgehog_containers::service::events::{ContainerEvent, EventError, ServiceHandle};
 use edgehog_containers::service::image_policy::ImagePolicyService;
+use edgehog_containers::service::sigstore::TrustStore;
 use edgehog_containers::store::StateStore;
 use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
@@ -62,6 +64,10 @@ pub struct ContainersConfig {
     /// Maximum number of retries for the initialization of the service
     #[serde(default = "ContainersConfig::default_max_retries")]
     max_retries: usize,
+    /// Optional path to a PEM/DER CA certificate bundle used to verify X.509 signing certificates
+    /// for `SignedBy` image policies
+    #[serde(default)]
+    pub truststore: Option<PathBuf>,
     /// Pulling policy for various containers
     #[serde(default)]
     pub(crate) policies: DefaultPolicies,
@@ -82,6 +88,7 @@ impl Default for ContainersConfig {
             enabled: true,
             required: false,
             max_retries: Self::default_max_retries(),
+            truststore: None,
             policies: DefaultPolicies::default(),
         }
     }
@@ -123,7 +130,31 @@ where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
     let default_policy = RuntimeContainerPolicy::from(config.policies.default);
-    let policies = ImagePolicyService::new(default_policy);
+    let truststore = match &config.truststore {
+        Some(path) => match TrustStore::from_file(path).await {
+            Ok(ts) => Some(ts),
+            Err(error) => {
+                error!(
+                    error = format!("{:#}", eyre::Report::new(error)),
+                    truststore = %path.display(),
+                    "couldn't load container truststore bundle"
+                );
+
+                if config.required {
+                    return Err(eyre!(
+                        "container runtime is required, but couldn't load truststore {}",
+                        path.display()
+                    ));
+                } else {
+                    debug!("container runtime not required in config");
+
+                    return Ok(None);
+                }
+            }
+        },
+        None => None,
+    };
+    let policies = ImagePolicyService::with_truststore(default_policy, truststore);
 
     // Try to connect to docker or fail.
     let client = match Docker::connect().await {
@@ -296,14 +327,16 @@ mod tests {
         assert!(cfg.enabled);
         assert!(!cfg.required);
         assert_eq!(cfg.max_retries, MAX_INIT_RETRIES);
+        assert_eq!(cfg.truststore, None);
         assert_eq!(cfg.policies, DefaultPolicies::default());
         assert_eq!(cfg.policies.default, PolicyType::InsecureAcceptAnything);
     }
 
     #[test]
-    fn should_deserialize_containers_policy_config() {
+    fn should_deserialize_containers_policy_and_truststore_config() {
         let raw = r#"
 enabled = true
+truststore = "/etc/edgehog/containers-ca.pem"
 
 [policies]
 default = "Reject"
@@ -312,12 +345,19 @@ default = "Reject"
         let cfg: ContainersConfig = toml::from_str(raw).unwrap();
 
         assert_eq!(
+            cfg.truststore,
+            Some(PathBuf::from("/etc/edgehog/containers-ca.pem"))
+        );
+        assert_eq!(
             cfg.policies,
             DefaultPolicies {
                 default: PolicyType::Reject,
             }
         );
 
-        let _service = ImagePolicyService::new(RuntimeContainerPolicy::from(cfg.policies.default));
+        let _service = ImagePolicyService::with_truststore(
+            RuntimeContainerPolicy::from(cfg.policies.default),
+            None,
+        );
     }
 }

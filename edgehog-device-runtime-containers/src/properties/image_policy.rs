@@ -38,10 +38,12 @@ pub enum ContainerPolicy {
     InsecureAcceptAnything,
     /// Reject pulling images matching this scope.
     Reject,
+    /// Require a valid signature matching the public key or certificate with this thumbprint.
+    SignedBy(Sha256Digest),
 }
 
 impl ContainerPolicy {
-    /// Returns `true` if pulling an image is allowed under this policy.
+    /// Returns `true` if pulling an image is allowed without signature verification.
     #[must_use]
     pub const fn is_allowed(self) -> bool {
         matches!(self, Self::InsecureAcceptAnything)

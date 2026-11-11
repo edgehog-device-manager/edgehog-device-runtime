@@ -21,27 +21,42 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    fmt::Debug,
     str::FromStr,
+    sync::{Arc, Mutex},
 };
 
 use aho_corasick::{
     AhoCorasick, Anchored, BuildError, Input, StartKind, automaton::OverlappingState,
 };
 use astarte_device_sdk::properties::PropAccess;
+use bollard::models::ImageInspect;
+use sigstore::{cosign::verification_constraint::CertificateVerifier, registry::OciReference};
 use tracing::{debug, error, instrument, warn};
 
+pub use crate::util::{Sha256Digest, Sha256DigestError};
 use crate::{
+    docker::image::Image,
     events::{
         DatastreamEvent,
         image_policy::{ImagePolicyEvent, ImagePolicyEventStatus},
+        public_key::{PublicKeyEvent, PublicKeyEventStatus},
     },
     properties::{
         Client,
         image_policy::{AvailableImagePolicy, ContainerPolicy, ImagePolicyStatus},
+        public_key::{AvailablePublicKey, PublicKeyStatus},
     },
-    requests::image_policy::{ImagePolicy, ImagePolicyMapping, PolicyRequirement},
-    service::ServiceError,
-    util::Sha256Digest,
+    requests::{
+        image_policy::{ImagePolicy, ImagePolicyMapping, PolicyRequirement},
+        public_key::PublicKey,
+    },
+    service::{
+        ServiceError,
+        sigstore::{
+            CosignVerifier, KeyParseError, SignatureError, TrustStore, parse_certificate_verifier,
+        },
+    },
 };
 
 mod reference;
@@ -67,16 +82,114 @@ pub enum PolicyError {
     DuplicateRepository(String),
     /// unrecognized image policy requirement `{0}`
     InvalidPolicyType(String),
-    /// SignedBy image policy is not supported yet
-    UnsupportedSignedBy,
     /// invalid image policy keyId `{0}`
     InvalidKeyId(String),
     /// couldn't build policy prefix matcher
     BuildMatcher(#[from] BuildError),
 }
 
+/// Error returned when validating or parsing a container signing public key.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error, displaydoc::Display)]
+pub enum PublicKeyError {
+    /// public key data cannot be empty
+    EmptyKey,
+    /// public key hash `{actual}` does not match key id `{expected}`
+    ThumbprintMismatch {
+        /// Expected SHA-256 thumbprint from the Astarte endpoint path.
+        expected: Sha256Digest,
+        /// Actual SHA-256 hash of the raw key bytes.
+        actual: Sha256Digest,
+    },
+    /// couldn't parse public key or X.509 signing certificate
+    Parse(#[from] KeyParseError),
+}
+
+/// Result of evaluating an image pull against the active [`ImagePolicyService`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PullDecision {
+    /// Pull without cryptographic signature verification (`InsecureAcceptAnything`).
+    Allow,
+    /// Signature verified against the remote registry; pull pinned to `manifest_digest`.
+    Verified { manifest_digest: String },
+}
+
+/// Reason why pulling an image was blocked by [`ImagePolicyService`].
+#[derive(Debug, thiserror::Error, displaydoc::Display)]
+pub(crate) enum PullPolicyError {
+    /// image pull rejected by active policy
+    Rejected,
+    /// image signature verification failed
+    SignatureFailed(#[from] SignatureError),
+}
+
+/// Effective runtime policy resolved for a normalized image repository.
+#[derive(Debug, Clone)]
+pub(crate) enum EffectivePolicy {
+    Allow,
+    Reject,
+    /// Fail-closed state for a `SignedBy` rule whose signing key is unset, missing, or invalid.
+    MissingSigningKey,
+    SignedBy {
+        key_id: Sha256Digest,
+        verifier: Arc<CertificateVerifier>,
+    },
+}
+
+impl PartialEq for EffectivePolicy {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Allow, Self::Allow)
+            | (Self::Reject, Self::Reject)
+            | (Self::MissingSigningKey, Self::MissingSigningKey) => true,
+            (
+                Self::SignedBy {
+                    key_id: k1,
+                    verifier: v1,
+                },
+                Self::SignedBy {
+                    key_id: k2,
+                    verifier: v2,
+                },
+            ) => k1 == k2 && Arc::ptr_eq(v1, v2),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for EffectivePolicy {}
+
+impl EffectivePolicy {
+    fn from_default(default: ContainerPolicy) -> Self {
+        match default {
+            ContainerPolicy::InsecureAcceptAnything => Self::Allow,
+            ContainerPolicy::Reject => Self::Reject,
+            ContainerPolicy::SignedBy(_) => Self::MissingSigningKey,
+        }
+    }
+
+    fn to_container_policy(&self) -> ContainerPolicy {
+        match self {
+            Self::Allow => ContainerPolicy::InsecureAcceptAnything,
+            Self::Reject | Self::MissingSigningKey => ContainerPolicy::Reject,
+            Self::SignedBy { key_id, .. } => ContainerPolicy::SignedBy(*key_id),
+        }
+    }
+
+    /// Returns `Some(bool)` when the `/verified` outcome is known statically without inspecting
+    /// manifest signatures (`Allow -> true`, `Reject | MissingSigningKey -> false`), or `None` for
+    /// `SignedBy`.
+    pub(crate) const fn static_verified(&self) -> Option<bool> {
+        match self {
+            Self::Allow => Some(true),
+            Self::Reject | Self::MissingSigningKey => Some(false),
+            Self::SignedBy { .. } => None,
+        }
+    }
+}
+
 /// Snapshot of the previous policy matcher returned when [`ImagePolicyService`] rebuilds the
-/// active matcher, allowing callers to detect which pulled images changed verification status.
+/// active matcher, allowing callers to detect which pulled images changed governing policy.
 #[derive(Debug)]
 pub(crate) struct PolicySnapshot {
     default: ContainerPolicy,
@@ -84,59 +197,213 @@ pub(crate) struct PolicySnapshot {
 }
 
 impl PolicySnapshot {
-    /// Evaluates whether `image_reference` was allowed under this snapshot.
-    pub(crate) fn is_allowed(&self, image_reference: &str) -> bool {
-        let canonical = normalize_image_reference(image_reference);
+    pub(crate) fn effective_policy_for(&self, image_reference: &str) -> EffectivePolicy {
+        let Some(canonical) = normalize_image_reference(image_reference) else {
+            return EffectivePolicy::Reject;
+        };
 
         self.matcher
             .match_canonical(&canonical)
-            .unwrap_or(self.default)
-            .is_allowed()
+            .unwrap_or_else(|| EffectivePolicy::from_default(self.default))
+    }
+
+    /// Returns `true` if `image_reference` resolves to the exact same [`EffectivePolicy`] under
+    /// both this snapshot and `current`.
+    pub(crate) fn has_same_policy(
+        &self,
+        current: &ImagePolicyService,
+        image_reference: &str,
+    ) -> bool {
+        let Some(canonical) = normalize_image_reference(image_reference) else {
+            return true;
+        };
+        let prev_policy = self
+            .matcher
+            .match_canonical(&canonical)
+            .unwrap_or_else(|| EffectivePolicy::from_default(self.default));
+        let cur_policy = current
+            .matcher
+            .match_canonical(&canonical)
+            .unwrap_or_else(|| EffectivePolicy::from_default(current.default));
+
+        prev_policy == cur_policy
     }
 }
 
-/// Manages dynamic container image pull policies and evaluates image references.
-#[derive(Debug, Default)]
-pub struct ImagePolicyService {
-    default: ContainerPolicy,
-    table: PolicyTable,
-    matcher: PolicyMatcher,
+/// Stored state of a public key in [`PublicKeyTable`].
+#[derive(Debug, Clone)]
+enum PublicKeyEntry {
+    Present(Arc<CertificateVerifier>),
+    Error,
 }
 
-impl ImagePolicyService {
-    /// Creates a new [`ImagePolicyService`] with the given fallback `default` policy.
-    #[must_use]
-    pub fn new(default: ContainerPolicy) -> Self {
-        Self {
-            default,
-            table: PolicyTable::default(),
-            matcher: PolicyMatcher::default(),
+impl PublicKeyEntry {
+    const fn status(&self) -> PublicKeyStatus {
+        match self {
+            Self::Present(_) => PublicKeyStatus::Present,
+            Self::Error => PublicKeyStatus::Error,
+        }
+    }
+}
+
+/// Accumulator table of container image signing public keys indexed by [`Sha256Digest`].
+#[derive(Debug, Default)]
+struct PublicKeyTable {
+    map: HashMap<Sha256Digest, PublicKeyEntry>,
+}
+
+impl PublicKeyTable {
+    fn apply_event(
+        &mut self,
+        event: PublicKey,
+        truststore: Option<&TrustStore>,
+    ) -> Result<Option<Arc<CertificateVerifier>>, PublicKeyError> {
+        let PublicKey { key_id, data } = event;
+
+        let Some(bytes) = data else {
+            self.map.remove(&key_id);
+            return Ok(None);
+        };
+
+        if bytes.is_empty() {
+            self.map.insert(key_id, PublicKeyEntry::Error);
+            return Err(PublicKeyError::EmptyKey);
+        }
+
+        let actual = Sha256Digest::hash(&bytes);
+        if actual != key_id {
+            self.map.insert(key_id, PublicKeyEntry::Error);
+            return Err(PublicKeyError::ThumbprintMismatch {
+                expected: key_id,
+                actual,
+            });
+        }
+
+        match parse_certificate_verifier(&bytes, truststore) {
+            Ok(verifier) => {
+                let verifier = Arc::new(verifier);
+                self.map
+                    .insert(key_id, PublicKeyEntry::Present(Arc::clone(&verifier)));
+                Ok(Some(verifier))
+            }
+            Err(err) => {
+                self.map.insert(key_id, PublicKeyEntry::Error);
+                Err(PublicKeyError::Parse(err))
+            }
         }
     }
 
-    /// Loads stored `ImagePolicy` properties from Astarte, reconciles `AvailableImagePolicies`,
-    /// and returns `Ok(true)` if any complete policy rule was applied.
+    fn get_verifier(&self, id: &Sha256Digest) -> Option<&Arc<CertificateVerifier>> {
+        match self.map.get(id) {
+            Some(PublicKeyEntry::Present(verifier)) => Some(verifier),
+            _ => None,
+        }
+    }
+
+    fn is_present(&self, id: &Sha256Digest) -> bool {
+        self.get_verifier(id).is_some()
+    }
+
+    fn contains(&self, id: &Sha256Digest) -> bool {
+        self.map.contains_key(id)
+    }
+
+    fn statuses(&self) -> impl Iterator<Item = (Sha256Digest, PublicKeyStatus)> + '_ {
+        self.map.iter().map(|(&id, entry)| (id, entry.status()))
+    }
+}
+
+/// Manages dynamic container image pull policies, public keys, and signature verification.
+#[derive(Debug, Default)]
+pub struct ImagePolicyService {
+    default: ContainerPolicy,
+    truststore: Option<TrustStore>,
+    keys: PublicKeyTable,
+    table: PolicyTable,
+    matcher: PolicyMatcher,
+    verifier: CosignVerifier,
+    verification_cache: Mutex<HashMap<(Sha256Digest, Sha256Digest), bool>>,
+}
+
+impl ImagePolicyService {
+    /// Creates a new [`ImagePolicyService`] with the given fallback `default` policy and no
+    /// certificate truststore.
+    #[must_use]
+    pub fn new(default: ContainerPolicy) -> Self {
+        Self::with_truststore(default, None)
+    }
+
+    /// Creates a new [`ImagePolicyService`] with the given fallback `default` policy and optional
+    /// X.509 certificate [`TrustStore`].
+    #[must_use]
+    pub fn with_truststore(default: ContainerPolicy, truststore: Option<TrustStore>) -> Self {
+        Self {
+            default,
+            truststore,
+            keys: PublicKeyTable::default(),
+            table: PolicyTable::default(),
+            matcher: PolicyMatcher::default(),
+            verifier: CosignVerifier::default(),
+            verification_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cosign_provider(
+        default: ContainerPolicy,
+        truststore: Option<TrustStore>,
+        provider: crate::service::sigstore::tests::MockCosignProvider,
+    ) -> Self {
+        Self {
+            default,
+            truststore,
+            keys: PublicKeyTable::default(),
+            table: PolicyTable::default(),
+            matcher: PolicyMatcher::default(),
+            verifier: CosignVerifier::with_mock_provider(provider),
+            verification_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Loads stored `PublicKey` and `ImagePolicy` properties from Astarte, reconciles
+    /// `AvailablePublicKeys` (including `Missing` status for referenced non-existent keys) and
+    /// `AvailableImagePolicies`, and returns `Ok(true)` if any enforced policy rule was applied.
     #[instrument(skip_all)]
-    pub(crate) async fn sync_image_policies<D>(
+    pub(crate) async fn sync_policies_and_keys<D>(
         &mut self,
         device: &mut D,
     ) -> Result<bool, ServiceError>
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
-        let events = ImagePolicy::fetch(device).await?;
+        let key_events = PublicKey::fetch(device).await?;
+        let mut available_keys = AvailablePublicKey::fetch(device).await?;
+
+        for event in key_events {
+            let key_id = event.key_id;
+            available_keys.remove(&key_id);
+
+            if let Err(error) = self.keys.apply_event(event, self.truststore.as_ref()) {
+                warn!(
+                    error = format!("{:#}", eyre::Report::new(error)),
+                    %key_id,
+                    "ignoring invalid stored PublicKey"
+                );
+            }
+        }
+
+        let policy_events = ImagePolicy::fetch(device).await?;
         let mut available_policies = AvailableImagePolicy::fetch(device).await?;
 
         let mut rebuild = false;
         let mut error_ids = HashSet::new();
 
-        for event in events {
+        for event in policy_events {
             let registry_id = event.registry_id;
-            // Policy is still present in Astarte; remove it from the set of stale properties to unset.
             available_policies.remove(&registry_id);
 
-            match self.table.apply_event(event) {
-                Ok(outcome) => rebuild |= outcome.is_changed(),
+            match self.table.apply_event(event, &self.keys) {
+                Ok((_outcome, matcher_changed)) => rebuild |= matcher_changed,
                 Err(error) => {
                     warn!(
                         error = format!("{:#}", eyre::Report::new(error)),
@@ -151,7 +418,7 @@ impl ImagePolicyService {
 
         let mut applied = false;
         if rebuild {
-            match self.table.build_matcher() {
+            match self.table.build_matcher(&self.keys) {
                 Ok(matcher) => {
                     self.matcher = matcher;
                     applied = true;
@@ -165,21 +432,53 @@ impl ImagePolicyService {
             }
         }
 
+        // Compute referenced keys missing from PublicKeyTable
+        let missing_referenced_keys: HashSet<Sha256Digest> = self
+            .table
+            .referenced_keys()
+            .filter(|k| !self.keys.contains(k))
+            .collect();
+
+        for missing_key in &missing_referenced_keys {
+            available_keys.remove(missing_key);
+        }
+
+        // Unset stale AvailablePublicKeys properties
+        for stale_key_id in available_keys {
+            if !self.keys.contains(&stale_key_id) {
+                AvailablePublicKey::new(stale_key_id).unset(device).await;
+            }
+        }
+
+        // Publish Present / Error statuses for stored keys
+        for (id, status) in self.keys.statuses() {
+            AvailablePublicKey::new(id).send(device, status).await;
+        }
+
+        // Publish Missing status for keys referenced by policies that do not exist yet
+        for missing_key_id in missing_referenced_keys {
+            AvailablePublicKey::new(missing_key_id)
+                .send(device, PublicKeyStatus::Missing)
+                .await;
+        }
+
         // Unset stale AvailableImagePolicies properties that are no longer active
         for policy_id in available_policies {
-            if self.table.status(&policy_id).is_none() && !error_ids.contains(&policy_id) {
+            if self.table.status(&policy_id, &self.keys).is_none()
+                && !error_ids.contains(&policy_id)
+            {
                 AvailableImagePolicy::new(policy_id).unset(device).await;
             }
         }
 
-        // update status of AvailableImagePolicies
-        for (id, status) in self.table.statuses() {
+        // Update status of AvailableImagePolicies
+        for (id, status) in self.table.statuses(&self.keys) {
             if !error_ids.contains(&id) {
                 AvailableImagePolicy::new(id).send(device, status).await;
             }
         }
 
-        // set error status
+        // Set error status for invalid stored rules
         for id in error_ids {
             AvailableImagePolicy::new(id)
                 .send(device, ImagePolicyStatus::Error)
@@ -189,8 +488,9 @@ impl ImagePolicyService {
         Ok(applied)
     }
 
-    /// Applies a live [`ImagePolicy`] update, publishes the resulting status and datastream event
-    /// to Astarte, and returns the previous [`PolicySnapshot`] if the enforced matcher changed.
+    /// Applies a live [`ImagePolicy`] update, reconciles `AvailableImagePolicies`,
+    /// `ImagePolicyEvent`, and `AvailablePublicKeys` (`Missing` for non-existent referenced keys),
+    /// and returns the previous [`PolicySnapshot`] if the enforced matcher changed.
     #[instrument(skip_all, fields(registry_id = %policy.registry_id))]
     pub(crate) async fn handle_image_policy<D>(
         &mut self,
@@ -201,6 +501,7 @@ impl ImagePolicyService {
         D: Client + Send + Sync + 'static,
     {
         let registry_id = policy.registry_id;
+        let prev_referenced_key = self.table.referenced_key_for(&registry_id);
 
         let (outcome, prev_snapshot) = match self.apply_event(policy) {
             Ok(res) => res,
@@ -222,6 +523,24 @@ impl ImagePolicyService {
                 return None;
             }
         };
+
+        let new_referenced_key = self.table.referenced_key_for(&registry_id);
+        if new_referenced_key != prev_referenced_key {
+            if let Some(new_key) = new_referenced_key
+                && !self.keys.contains(&new_key)
+            {
+                AvailablePublicKey::new(new_key)
+                    .send(device, PublicKeyStatus::Missing)
+                    .await;
+            }
+
+            if let Some(old_key) = prev_referenced_key
+                && !self.keys.contains(&old_key)
+                && !self.table.is_key_referenced(&old_key)
+            {
+                AvailablePublicKey::new(old_key).unset(device).await;
+            }
+        }
 
         match outcome {
             PolicyOutcome::Applied => {
@@ -257,19 +576,144 @@ impl ImagePolicyService {
         prev_snapshot
     }
 
-    /// Applies a single [`ImagePolicy`] event and rebuilds the [`PolicyMatcher`] if any complete
+    /// Applies a live [`PublicKey`] update, publishes `AvailablePublicKeys` and `PublicKeyEvent`,
+    /// cross-triggers any `SignedBy` policies referencing `key.key_id`, and returns the previous
+    /// [`PolicySnapshot`] if the enforced matcher changed.
+    #[instrument(skip_all, fields(key_id = %key.key_id))]
+    pub(crate) async fn handle_public_key<D>(
+        &mut self,
+        device: &mut D,
+        key: PublicKey,
+    ) -> Option<PolicySnapshot>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let key_id = key.key_id;
+
+        // Evict cached verification outcomes for this key whenever its state changes
+        self.verification_cache
+            .lock()
+            .expect("verification cache lock poisoned")
+            .retain(|&(_, cached_key_id), _| cached_key_id != key_id);
+
+        // Snapshot status and enforced state of policies referencing `key_id` before updating key
+        let affected_before: Vec<(Sha256Digest, ImagePolicyStatus, Option<EffectivePolicy>)> = self
+            .table
+            .policies_referencing_key(&key_id)
+            .map(|(reg_id, entry)| {
+                (
+                    reg_id,
+                    entry.status(&self.keys),
+                    entry.enforced_rule(&self.keys).map(|(_, p)| p),
+                )
+            })
+            .collect();
+
+        match self.keys.apply_event(key, self.truststore.as_ref()) {
+            Ok(Some(_verifier)) => {
+                AvailablePublicKey::new(key_id)
+                    .send(device, PublicKeyStatus::Present)
+                    .await;
+
+                PublicKeyEvent::with_status(PublicKeyEventStatus::Created)
+                    .send(&key_id, device)
+                    .await;
+            }
+            Ok(None) => {
+                if self.table.is_key_referenced(&key_id) {
+                    AvailablePublicKey::new(key_id)
+                        .send(device, PublicKeyStatus::Missing)
+                        .await;
+                } else {
+                    AvailablePublicKey::new(key_id).unset(device).await;
+                }
+
+                PublicKeyEvent::with_status(PublicKeyEventStatus::Removed)
+                    .send(&key_id, device)
+                    .await;
+            }
+            Err(error) => {
+                warn!(
+                    error = format!("{error:#}"),
+                    %key_id,
+                    "couldn't apply public key"
+                );
+
+                AvailablePublicKey::new(key_id)
+                    .send(device, PublicKeyStatus::Error)
+                    .await;
+
+                PublicKeyEvent::with_error(PublicKeyEventStatus::Error, &error)
+                    .send(&key_id, device)
+                    .await;
+            }
+        }
+
+        let mut matcher_changed = false;
+        let mut status_transitions = Vec::new();
+
+        for (reg_id, old_status, old_enforced) in affected_before {
+            if let Some(entry) = self.table.map.get(&reg_id) {
+                let new_status = entry.status(&self.keys);
+                let new_enforced = entry.enforced_rule(&self.keys).map(|(_, p)| p);
+
+                if new_enforced != old_enforced {
+                    matcher_changed = true;
+                }
+
+                if new_status != old_status {
+                    status_transitions.push((reg_id, new_status));
+                }
+            }
+        }
+
+        let mut prev_snapshot = None;
+        if matcher_changed {
+            match self.table.build_matcher(&self.keys) {
+                Ok(matcher) => {
+                    let prev = std::mem::replace(&mut self.matcher, matcher);
+                    prev_snapshot = Some(PolicySnapshot {
+                        default: self.default,
+                        matcher: prev,
+                    });
+                }
+                Err(error) => {
+                    error!(
+                        %error,
+                        "couldn't rebuild the image policy matcher after public key update, keeping the stale one"
+                    );
+                }
+            }
+        }
+
+        for (reg_id, new_status) in status_transitions {
+            AvailableImagePolicy::new(reg_id)
+                .send(device, new_status)
+                .await;
+
+            if new_status == ImagePolicyStatus::Present {
+                ImagePolicyEvent::with_status(ImagePolicyEventStatus::Created)
+                    .send(&reg_id, device)
+                    .await;
+            }
+        }
+
+        prev_snapshot
+    }
+
+    /// Applies a single [`ImagePolicy`] event and rebuilds the [`PolicyMatcher`] if any enforced
     /// rule changed, returning the [`PolicyOutcome`] and previous [`PolicySnapshot`] (when rebuilt).
     pub(crate) fn apply_event(
         &mut self,
         event: ImagePolicy,
     ) -> Result<(PolicyOutcome, Option<PolicySnapshot>), PolicyError> {
-        let outcome = self.table.apply_event(event)?;
+        let (outcome, matcher_changed) = self.table.apply_event(event, &self.keys)?;
 
-        if !outcome.is_changed() {
+        if !matcher_changed {
             return Ok((outcome, None));
         }
 
-        let matcher = self.table.build_matcher().inspect_err(|error| {
+        let matcher = self.table.build_matcher(&self.keys).inspect_err(|error| {
             error!(
                 %error,
                 "couldn't rebuild the image policy matcher, keeping the stale one"
@@ -289,16 +733,22 @@ impl ImagePolicyService {
 
     /// Returns the current [`ImagePolicyStatus`] for `id`, or `None` if all fields are unset.
     pub(crate) fn status(&self, id: &Sha256Digest) -> Option<ImagePolicyStatus> {
-        self.table.status(id)
+        self.table.status(id, &self.keys)
     }
 
-    /// Evaluates the effective [`ContainerPolicy`] for the given image reference.
-    pub(crate) fn policy_for(&self, image_reference: &str) -> ContainerPolicy {
-        let canonical = normalize_image_reference(image_reference);
+    /// Resolves the [`EffectivePolicy`] for `image_reference`.
+    pub(crate) fn effective_policy_for(&self, image_reference: &str) -> EffectivePolicy {
+        let Some(canonical) = normalize_image_reference(image_reference) else {
+            debug!(
+                image_reference,
+                "invalid OCI image reference, rejecting by policy"
+            );
+            return EffectivePolicy::Reject;
+        };
         let policy = self
             .matcher
             .match_canonical(&canonical)
-            .unwrap_or(self.default);
+            .unwrap_or_else(|| EffectivePolicy::from_default(self.default));
 
         debug!(
             image_reference,
@@ -310,34 +760,179 @@ impl ImagePolicyService {
         policy
     }
 
-    /// Returns `true` if pulling `image_reference` is permitted by the current policies.
+    /// Evaluates the effective [`ContainerPolicy`] for the given image reference.
+    #[must_use]
+    pub fn policy_for(&self, image_reference: &str) -> ContainerPolicy {
+        self.effective_policy_for(image_reference)
+            .to_container_policy()
+    }
+
+    /// Returns `true` if pulling `image_reference` is permitted without signature verification.
+    #[cfg(test)]
     pub(crate) fn is_allowed(&self, image_reference: &str) -> bool {
         self.policy_for(image_reference).is_allowed()
     }
+
+    /// Evaluates whether `image` may be pulled under the active policy, performing remote Sigstore
+    /// verification before any layers are downloaded when governed by `SignedBy`.
+    pub(crate) async fn evaluate_pull(
+        &self,
+        image: &Image,
+    ) -> Result<PullDecision, PullPolicyError> {
+        match self.effective_policy_for(&image.reference) {
+            EffectivePolicy::Allow => Ok(PullDecision::Allow),
+            EffectivePolicy::Reject | EffectivePolicy::MissingSigningKey => {
+                Err(PullPolicyError::Rejected)
+            }
+            EffectivePolicy::SignedBy { key_id, verifier } => {
+                let credentials = image
+                    .docker_credentials()
+                    .map_err(SignatureError::RegistryAuth)?;
+
+                let manifest_digest = self
+                    .verifier
+                    .verify_for_pull(&image.reference, credentials, &verifier)
+                    .await?;
+
+                if let Some(digest_sha256) = parse_sha256_manifest_digest(&manifest_digest) {
+                    self.verification_cache
+                        .lock()
+                        .expect("verification cache lock poisoned")
+                        .insert((digest_sha256, key_id), true);
+                }
+
+                Ok(PullDecision::Verified { manifest_digest })
+            }
+        }
+    }
+
+    /// Evaluates `/verified` (`AvailableImages`) for an already-pulled local image.
+    pub(crate) async fn verify_pulled_image(&self, image: &Image, inspect: &ImageInspect) -> bool {
+        match self.effective_policy_for(&image.reference) {
+            EffectivePolicy::Allow => true,
+            EffectivePolicy::Reject | EffectivePolicy::MissingSigningKey => false,
+            EffectivePolicy::SignedBy { key_id, verifier } => {
+                let Some((manifest_digest_str, digest_sha256)) =
+                    extract_local_manifest_digest(&image.reference, inspect)
+                else {
+                    debug!(
+                        reference = %image.reference,
+                        "pulled image has no registry manifest digest for SignedBy verification"
+                    );
+                    return false;
+                };
+
+                if let Some(cached) = self
+                    .verification_cache
+                    .lock()
+                    .expect("verification cache lock poisoned")
+                    .get(&(digest_sha256, key_id))
+                    .copied()
+                {
+                    return cached;
+                }
+
+                let Ok(credentials) = image.docker_credentials() else {
+                    warn!(
+                        reference = %image.reference,
+                        "couldn't decode registry credentials while verifying pulled image"
+                    );
+                    return false;
+                };
+
+                match self
+                    .verifier
+                    .verify_manifest_digest(
+                        &image.reference,
+                        &manifest_digest_str,
+                        credentials,
+                        &verifier,
+                    )
+                    .await
+                {
+                    Ok(verified) => {
+                        self.verification_cache
+                            .lock()
+                            .expect("verification cache lock poisoned")
+                            .insert((digest_sha256, key_id), verified);
+                        verified
+                    }
+                    Err(SignatureError::VerificationFailed { .. }) => {
+                        self.verification_cache
+                            .lock()
+                            .expect("verification cache lock poisoned")
+                            .insert((digest_sha256, key_id), false);
+                        false
+                    }
+                    Err(error) => {
+                        warn!(
+                            error = format!("{error:#}"),
+                            reference = %image.reference,
+                            "couldn't verify pulled image signature against registry"
+                        );
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_sha256_manifest_digest(digest: &str) -> Option<Sha256Digest> {
+    digest
+        .strip_prefix("sha256:")
+        .and_then(|hex| Sha256Digest::from_str(hex).ok())
+}
+
+fn extract_local_manifest_digest(
+    reference: &str,
+    inspect: &ImageInspect,
+) -> Option<(String, Sha256Digest)> {
+    let target = OciReference::from_str(reference.trim()).ok()?;
+
+    if let Some(digest_part) = target.digest()
+        && let Some(parsed) = parse_sha256_manifest_digest(digest_part)
+    {
+        return Some((digest_part.to_string(), parsed));
+    }
+
+    let repo_digests = inspect.repo_digests.as_ref()?;
+
+    for entry in repo_digests {
+        if let Ok(entry_ref) = OciReference::from_str(entry.trim())
+            && entry_ref.registry() == target.registry()
+            && entry_ref.repository() == target.repository()
+            && let Some(digest_part) = entry_ref.digest()
+            && let Some(parsed) = parse_sha256_manifest_digest(digest_part)
+        {
+            return Some((digest_part.to_string(), parsed));
+        }
+    }
+
+    if repo_digests.len() == 1
+        && let Ok(entry_ref) = OciReference::from_str(repo_digests[0].trim())
+        && let Some(digest_part) = entry_ref.digest()
+        && let Some(parsed) = parse_sha256_manifest_digest(digest_part)
+    {
+        return Some((digest_part.to_string(), parsed));
+    }
+
+    None
 }
 
 /// Outcome of applying an [`ImagePolicy`] event to a [`PolicyTable`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyOutcome {
-    /// The policy rule is complete and has been applied.
+    /// The policy rule is complete (`Present`) and has been applied.
     Applied,
-    /// The previously enforced rule became incomplete: it no longer contributes to the
-    /// matcher.
+    /// The previously complete (`Present`) rule became incomplete (`Missing`).
     Incomplete,
     /// All the fields of the policy rule have been unset.
     Unset,
-    /// The policy rule didn't change its enforced `(repository, policy)` contribution.
+    /// The policy rule didn't transition into or out of a new complete `(repository, policy)`
+    /// configuration.
     Unchanged,
-}
-
-impl PolicyOutcome {
-    const fn is_changed(self) -> bool {
-        match self {
-            PolicyOutcome::Incomplete | PolicyOutcome::Applied | PolicyOutcome::Unset => true,
-            PolicyOutcome::Unchanged => false,
-        }
-    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -374,18 +969,50 @@ impl TempPolicy {
         self.repository.is_none() && self.key_id.is_none() && self.ty.is_none()
     }
 
-    fn complete_policy(&self) -> Option<CompletePolicy<'_>> {
+    const fn referenced_key(&self) -> Option<Sha256Digest> {
+        match self.ty {
+            Some(PolicyRequirement::Reject) => None,
+            Some(PolicyRequirement::SignedBy) | None => self.key_id,
+        }
+    }
+
+    fn complete_policy(&self, keys: &PublicKeyTable) -> Option<CompletePolicy<'_>> {
         let repository = self.repository.as_deref()?;
         let policy = match self.ty? {
             PolicyRequirement::Reject => ContainerPolicy::Reject,
-            PolicyRequirement::SignedBy => return None,
+            PolicyRequirement::SignedBy => {
+                let key_id = self.key_id?;
+                if !keys.is_present(&key_id) {
+                    return None;
+                }
+                ContainerPolicy::SignedBy(key_id)
+            }
         };
 
         Some(CompletePolicy::new(repository, policy))
     }
 
-    fn status(&self) -> ImagePolicyStatus {
-        if self.complete_policy().is_some() {
+    /// Returns the enforced matcher rule for this policy, including fail-closed
+    /// [`EffectivePolicy::MissingSigningKey`] whenever `repository` and `type == SignedBy` are set
+    /// without a valid `Present` key.
+    fn enforced_rule(&self, keys: &PublicKeyTable) -> Option<(Cow<'_, str>, EffectivePolicy)> {
+        let repository = self.repository.as_deref()?;
+        let effective = match self.ty? {
+            PolicyRequirement::Reject => EffectivePolicy::Reject,
+            PolicyRequirement::SignedBy => match self.key_id.and_then(|k| {
+                keys.get_verifier(&k)
+                    .map(|verifier| (k, Arc::clone(verifier)))
+            }) {
+                Some((key_id, verifier)) => EffectivePolicy::SignedBy { key_id, verifier },
+                None => EffectivePolicy::MissingSigningKey,
+            },
+        };
+
+        Some((Cow::Borrowed(repository), effective))
+    }
+
+    fn status(&self, keys: &PublicKeyTable) -> ImagePolicyStatus {
+        if self.complete_policy(keys).is_some() {
             ImagePolicyStatus::Present
         } else {
             ImagePolicyStatus::Missing
@@ -396,18 +1023,16 @@ impl TempPolicy {
 #[derive(Debug, Default)]
 struct PolicyMatcher {
     ac: Option<AhoCorasick>,
-    policies: Vec<ContainerPolicy>,
+    policies: Vec<EffectivePolicy>,
 }
 
 impl PolicyMatcher {
     fn build<'a, I>(entries: I) -> Result<Self, PolicyError>
     where
-        I: IntoIterator<Item = CompletePolicy<'a>>,
+        I: IntoIterator<Item = (Cow<'a, str>, EffectivePolicy)>,
     {
-        let (patterns, policies): (Vec<Cow<'a, str>>, Vec<ContainerPolicy>) = entries
-            .into_iter()
-            .map(|c| (c.repository, c.policy))
-            .unzip();
+        let (patterns, policies): (Vec<Cow<'a, str>>, Vec<EffectivePolicy>) =
+            entries.into_iter().unzip();
 
         if patterns.is_empty() {
             return Ok(Self::default());
@@ -423,7 +1048,7 @@ impl PolicyMatcher {
         })
     }
 
-    fn match_canonical(&self, canonical_repo: &str) -> Option<ContainerPolicy> {
+    fn match_canonical(&self, canonical_repo: &str) -> Option<EffectivePolicy> {
         let ac = self.ac.as_ref()?;
 
         let input = Input::new(canonical_repo).anchored(Anchored::Yes);
@@ -453,7 +1078,7 @@ impl PolicyMatcher {
             }
         }
 
-        best_match.and_then(|(_, pattern_idx)| self.policies.get(pattern_idx).copied())
+        best_match.and_then(|(_, pattern_idx)| self.policies.get(pattern_idx).cloned())
     }
 }
 
@@ -470,11 +1095,13 @@ enum ValidatedMapping {
 }
 
 impl PolicyTable {
-    /// Applies a single [`ImagePolicy`] event to `self.map` without rebuilding the matcher.
-    ///
-    /// All fields are validated before mutating the table, so an invalid update leaves the
-    /// last-known-good state untouched.
-    pub(crate) fn apply_event(&mut self, event: ImagePolicy) -> Result<PolicyOutcome, PolicyError> {
+    /// Applies a single [`ImagePolicy`] event to `self.map` without rebuilding the matcher,
+    /// returning `(outcome, matcher_changed)`.
+    pub(crate) fn apply_event(
+        &mut self,
+        event: ImagePolicy,
+        keys: &PublicKeyTable,
+    ) -> Result<(PolicyOutcome, bool), PolicyError> {
         let ImagePolicy {
             registry_id: id,
             mapping,
@@ -490,25 +1117,22 @@ impl PolicyTable {
                 let req = PolicyRequirement::from_str(&raw_ty)
                     .map_err(|()| PolicyError::InvalidPolicyType(raw_ty))?;
 
-                if req == PolicyRequirement::SignedBy {
-                    warn!(%id, "SignedBy image policy is not supported yet");
-                    return Err(PolicyError::UnsupportedSignedBy);
-                }
-
                 ValidatedMapping::Type(Some(req))
             }
             ImagePolicyMapping::Type(None) => ValidatedMapping::Type(None),
             ImagePolicyMapping::KeyId(Some(raw_key_id)) => {
                 let key_id = Sha256Digest::from_str(&raw_key_id)
                     .map_err(|_| PolicyError::InvalidKeyId(raw_key_id))?;
-                warn!(%id, %key_id, "key id mapping is currently not supported");
                 ValidatedMapping::KeyId(Some(key_id))
             }
             ImagePolicyMapping::KeyId(None) => ValidatedMapping::KeyId(None),
         };
 
         let entry = self.map.entry(id).or_default();
-        let prev_complete = entry.complete_policy().map(CompletePolicy::into_static);
+        let prev_complete = entry.complete_policy(keys).map(CompletePolicy::into_static);
+        let prev_enforced = entry
+            .enforced_rule(keys)
+            .map(|(repo, pol)| (repo.into_owned(), pol));
 
         match validated {
             ValidatedMapping::Repository(repository) => {
@@ -525,10 +1149,19 @@ impl PolicyTable {
         if entry.is_empty() {
             self.map.remove(&id);
 
-            return Ok(PolicyOutcome::Unset);
+            return Ok((PolicyOutcome::Unset, prev_enforced.is_some()));
         }
 
-        let new_complete = entry.complete_policy();
+        let new_complete = entry.complete_policy(keys);
+        let new_enforced = entry.enforced_rule(keys);
+
+        let matcher_changed = match (&new_enforced, &prev_enforced) {
+            (Some((new_repo, new_pol)), Some((prev_repo, prev_pol))) => {
+                new_repo.as_ref() != prev_repo.as_str() || new_pol != prev_pol
+            }
+            (None, None) => false,
+            _ => true,
+        };
 
         let outcome = match (new_complete, prev_complete) {
             (Some(new), Some(prev)) if new == prev => PolicyOutcome::Unchanged,
@@ -537,7 +1170,7 @@ impl PolicyTable {
             (None, None) => PolicyOutcome::Unchanged,
         };
 
-        Ok(outcome)
+        Ok((outcome, matcher_changed))
     }
 
     fn validate_repository_scope(
@@ -567,25 +1200,55 @@ impl PolicyTable {
         Ok(normalized)
     }
 
-    fn build_matcher(&self) -> Result<PolicyMatcher, PolicyError> {
-        PolicyMatcher::build(self.map.values().filter_map(TempPolicy::complete_policy))
+    fn build_matcher(&self, keys: &PublicKeyTable) -> Result<PolicyMatcher, PolicyError> {
+        PolicyMatcher::build(self.map.values().filter_map(|p| p.enforced_rule(keys)))
     }
 
-    fn status(&self, id: &Sha256Digest) -> Option<ImagePolicyStatus> {
-        self.map.get(id).map(TempPolicy::status)
+    fn status(&self, id: &Sha256Digest, keys: &PublicKeyTable) -> Option<ImagePolicyStatus> {
+        self.map.get(id).map(|entry| entry.status(keys))
     }
 
-    fn statuses(&self) -> impl Iterator<Item = (Sha256Digest, ImagePolicyStatus)> + '_ {
-        self.map.iter().map(|(&id, entry)| (id, entry.status()))
+    fn statuses<'a>(
+        &'a self,
+        keys: &'a PublicKeyTable,
+    ) -> impl Iterator<Item = (Sha256Digest, ImagePolicyStatus)> + 'a {
+        self.map
+            .iter()
+            .map(move |(&id, entry)| (id, entry.status(keys)))
+    }
+
+    fn referenced_key_for(&self, id: &Sha256Digest) -> Option<Sha256Digest> {
+        self.map.get(id).and_then(TempPolicy::referenced_key)
+    }
+
+    fn is_key_referenced(&self, key_id: &Sha256Digest) -> bool {
+        self.map
+            .values()
+            .any(|entry| entry.referenced_key().as_ref() == Some(key_id))
+    }
+
+    fn referenced_keys(&self) -> impl Iterator<Item = Sha256Digest> + '_ {
+        self.map.values().filter_map(TempPolicy::referenced_key)
+    }
+
+    fn policies_referencing_key<'a>(
+        &'a self,
+        key_id: &'a Sha256Digest,
+    ) -> impl Iterator<Item = (Sha256Digest, &'a TempPolicy)> + 'a {
+        self.map.iter().filter_map(move |(&reg_id, entry)| {
+            (entry.ty == Some(PolicyRequirement::SignedBy) && entry.key_id.as_ref() == Some(key_id))
+                .then_some((reg_id, entry))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::FromEvent;
+    use astarte_device_sdk::astarte_interfaces::schema::Ownership;
     use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
+    use astarte_device_sdk::store::{SqliteStore, StoredProp};
     use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk::{AstarteData, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
     use mockall::predicate;
@@ -612,10 +1275,12 @@ mod tests {
     use crate::requests::image_policy::tests::{
         expect_stored_image_policies, image_policy_event, registry_id_for,
     };
+    use crate::requests::public_key::tests::public_key_event;
     use crate::resource::image::ImageResource;
     use crate::resource::{Create, ResourceError};
     use crate::service::Service;
     use crate::service::events::{ContainerEvent, ServiceHandle};
+    use crate::service::sigstore::tests::generate_ca_and_leaf_cert;
     use crate::service::tests::{
         expect_fetch_image, expect_image, mock_service, mock_service_with_policies,
     };
@@ -745,160 +1410,196 @@ mod tests {
     }
 
     #[test]
-    fn should_match_anchored_longest_prefix_on_path_boundaries() {
-        let matcher = PolicyMatcher::build([
-            CompletePolicy::new("quay.io", ContainerPolicy::InsecureAcceptAnything),
-            CompletePolicy::new("quay.io/my-org", ContainerPolicy::Reject),
-            CompletePolicy::new(
-                "quay.io/my-org/trusted-app",
-                ContainerPolicy::InsecureAcceptAnything,
-            ),
-            CompletePolicy::new(
-                "docker.io/library/postgres",
-                ContainerPolicy::InsecureAcceptAnything,
-            ),
-        ])
-        .unwrap();
+    fn should_validate_registry_id_hash_against_raw_scope() {
+        let mut service = ImagePolicyService::default();
+        let wrong_id = Sha256Digest::hash(b"other.io/scope");
+        let expected_id = Sha256Digest::hash(b"quay.io/my-org/");
 
-        let eval = |img: &str| {
-            let canonical = normalize_image_reference(img);
-            matcher
-                .match_canonical(&canonical)
-                .unwrap_or(ContainerPolicy::Reject)
-        };
+        let err = service
+            .apply_event(repository_event(wrong_id, Some("quay.io/my-org/")))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PolicyError::RegistryIdMismatch { expected, actual }
+                if expected == expected_id && actual == wrong_id
+        ));
 
-        // Longest prefix wins
+        let (outcome, _) = service
+            .apply_event(repository_event(expected_id, Some("quay.io/my-org/")))
+            .unwrap();
+        assert_eq!(outcome, PolicyOutcome::Unchanged);
         assert_eq!(
-            eval("quay.io/other-org/app:1.0"),
-            ContainerPolicy::InsecureAcceptAnything
+            service.status(&expected_id),
+            Some(ImagePolicyStatus::Missing)
+        );
+    }
+
+    #[test]
+    fn should_match_longest_segment_boundary_prefix() {
+        let mut service = ImagePolicyService::new(ContainerPolicy::InsecureAcceptAnything);
+
+        let quay_root = Sha256Digest::hash(b"quay.io");
+        service
+            .apply_event(repository_event(quay_root, Some("quay.io")))
+            .unwrap();
+        service
+            .apply_event(type_event(quay_root, Some("Reject")))
+            .unwrap();
+
+        assert!(!service.is_allowed("quay.io/other-org/app:1.0"));
+        assert!(service.is_allowed("quay.io.evil.com/app:1.0"));
+
+        let my_org = Sha256Digest::hash(b"quay.io/my-org");
+        service
+            .apply_event(repository_event(my_org, Some("quay.io/my-org")))
+            .unwrap();
+        service
+            .apply_event(type_event(my_org, Some("Reject")))
+            .unwrap();
+
+        assert!(!service.is_allowed("quay.io/my-org/service:v2"));
+        assert!(!service.is_allowed("quay.io/my-org-extra/service:v2"));
+
+        service.apply_event(type_event(quay_root, None)).unwrap();
+        service
+            .apply_event(repository_event(quay_root, None))
+            .unwrap();
+
+        assert!(!service.is_allowed("quay.io/my-org/service:v2"));
+        assert!(service.is_allowed("quay.io/my-org-extra/service:v2"));
+    }
+
+    #[test]
+    fn should_enforce_fail_closed_for_incomplete_signed_by_rule() {
+        let (ca_pem, leaf_cert_pem, _, _) = generate_ca_and_leaf_cert(true, true);
+        let truststore = TrustStore::from_bundle_bytes(&ca_pem).unwrap();
+        let mut service = ImagePolicyService::with_truststore(
+            ContainerPolicy::InsecureAcceptAnything,
+            Some(truststore),
+        );
+        let id = Sha256Digest::hash(b"quay.io/my-org");
+        let key_id = Sha256Digest::hash(&leaf_cert_pem);
+
+        // 1. Only repository set -> Missing, no matcher rule yet
+        let (outcome, snap) = service
+            .apply_event(repository_event(id, Some("quay.io/my-org")))
+            .unwrap();
+        assert_eq!(outcome, PolicyOutcome::Unchanged);
+        assert!(snap.is_none());
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Missing));
+        assert!(service.is_allowed("quay.io/my-org/app:1.0"));
+
+        // 2. type = SignedBy (no keyId yet) -> status stays Missing, but matcher fails closed!
+        let (outcome, snap) = service
+            .apply_event(type_event(id, Some("SignedBy")))
+            .unwrap();
+        assert_eq!(outcome, PolicyOutcome::Unchanged);
+        assert!(snap.is_some());
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Missing));
+        assert_eq!(
+            service.effective_policy_for("quay.io/my-org/app:1.0"),
+            EffectivePolicy::MissingSigningKey
         );
         assert_eq!(
-            eval("quay.io/my-org/untrusted:1.0"),
+            service.policy_for("quay.io/my-org/app:1.0"),
             ContainerPolicy::Reject
         );
+
+        // 3. keyId set while key is not in PublicKeyTable -> still Missing & fail-closed
+        let key_id_str = key_id.to_string();
+        let (outcome, snap) = service
+            .apply_event(key_id_event(id, Some(&key_id_str)))
+            .unwrap();
+        assert_eq!(outcome, PolicyOutcome::Unchanged);
+        assert!(snap.is_none());
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Missing));
         assert_eq!(
-            eval("quay.io/my-org/trusted-app:2.0"),
-            ContainerPolicy::InsecureAcceptAnything
+            service.effective_policy_for("quay.io/my-org/app:1.0"),
+            EffectivePolicy::MissingSigningKey
         );
 
-        // Path-component boundary: "quay.io/my-org" must NOT match "quay.io/my-org-extra/app"
+        // 4. Add valid certificate to PublicKeyTable and re-build -> status Present & SignedBy(key_id)
+        service
+            .keys
+            .apply_event(
+                PublicKey {
+                    key_id,
+                    data: Some(leaf_cert_pem),
+                },
+                service.truststore.as_ref(),
+            )
+            .unwrap();
+        service.matcher = service.table.build_matcher(&service.keys).unwrap();
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Present));
         assert_eq!(
-            eval("quay.io/my-org-extra/app:1.0"),
-            ContainerPolicy::InsecureAcceptAnything
-        );
-
-        // Path-component boundary: "docker.io/library/postgres" matches "postgres:15",
-        // NOT "postgres-exporter:latest"
-        assert_eq!(eval("postgres:15"), ContainerPolicy::InsecureAcceptAnything);
-        assert_eq!(eval("postgres-exporter:latest"), ContainerPolicy::Reject);
-
-        // Anchored start: "evil.com/quay.io/other-org/app:1.0" must NOT match "quay.io"
-        assert_eq!(
-            eval("evil.com/quay.io/other-org/app:1.0"),
-            ContainerPolicy::Reject
+            service.policy_for("quay.io/my-org/app:1.0"),
+            ContainerPolicy::SignedBy(key_id)
         );
     }
 
     #[test]
     fn should_assemble_incremental_events_and_handle_unsets() {
         let mut service = ImagePolicyService::new(ContainerPolicy::InsecureAcceptAnything);
+        let id = Sha256Digest::hash(b"docker.io");
 
-        let h1 = Sha256Digest::hash(b"docker.io");
-        let h2 = Sha256Digest::hash(b"ghcr.io/my-org");
-        let dummy_key = Sha256Digest::hash(b"my-public-key").to_string();
-
-        // 1. Receive only /repository -> incomplete, still allowed
-        let (outcome, snap) = service
-            .apply_event(repository_event(h1, Some("docker.io")))
-            .unwrap();
+        let (outcome, snap) = service.apply_event(type_event(id, Some("Reject"))).unwrap();
         assert_eq!(outcome, PolicyOutcome::Unchanged);
         assert!(snap.is_none());
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Missing));
         assert!(service.is_allowed("postgres:15"));
-        assert_eq!(service.status(&h1), Some(ImagePolicyStatus::Missing));
 
-        // 2. Receive /type = Reject -> rule becomes complete and blocks docker.io
-        let (outcome, snap) = service.apply_event(type_event(h1, Some("Reject"))).unwrap();
+        let (outcome, snap) = service
+            .apply_event(repository_event(id, Some("docker.io")))
+            .unwrap();
         assert_eq!(outcome, PolicyOutcome::Applied);
-        assert!(snap.unwrap().is_allowed("postgres:15"));
+        assert!(snap.is_some());
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Present));
         assert!(!service.is_allowed("postgres:15"));
-        assert_eq!(service.status(&h1), Some(ImagePolicyStatus::Present));
 
-        // 3. Receive a dynamic rule in reverse order (/type first, then /repository) and unset it
-        service.apply_event(type_event(h2, Some("Reject"))).unwrap();
-        assert!(service.is_allowed("ghcr.io/my-org/app:latest"));
-
-        service
-            .apply_event(repository_event(h2, Some("ghcr.io/my-org")))
-            .unwrap();
-        assert!(!service.is_allowed("ghcr.io/my-org/app:latest"));
-
-        // Setting and unsetting keyId keeps track of non-empty entry properly
-        let h3 = Sha256Digest::hash(b"registry.example.com");
-        let (outcome, _) = service
-            .apply_event(key_id_event(h3, Some(&dummy_key)))
-            .unwrap();
+        let (outcome, snap) = service.apply_event(type_event(id, Some("Reject"))).unwrap();
         assert_eq!(outcome, PolicyOutcome::Unchanged);
-        assert_eq!(service.status(&h3), Some(ImagePolicyStatus::Missing));
-        let (outcome, _) = service.apply_event(key_id_event(h3, None)).unwrap();
-        assert_eq!(outcome, PolicyOutcome::Unset);
-        assert_eq!(service.status(&h3), None);
+        assert!(snap.is_none());
 
-        // Unset h2 completely
-        let (outcome, snap) = service.apply_event(type_event(h2, None)).unwrap();
+        let err = service
+            .apply_event(type_event(id, Some("NotARealType")))
+            .unwrap_err();
+        assert!(matches!(err, PolicyError::InvalidPolicyType(_)));
+        assert!(!service.is_allowed("postgres:15"));
+
+        let err = service
+            .apply_event(key_id_event(id, Some("not-a-sha256")))
+            .unwrap_err();
+        assert!(matches!(err, PolicyError::InvalidKeyId(_)));
+        assert!(!service.is_allowed("postgres:15"));
+
+        let (outcome, snap) = service.apply_event(type_event(id, None)).unwrap();
         assert_eq!(outcome, PolicyOutcome::Incomplete);
         assert!(snap.is_some());
-        assert!(service.is_allowed("ghcr.io/my-org/app:latest"));
+        assert_eq!(service.status(&id), Some(ImagePolicyStatus::Missing));
+        assert!(service.is_allowed("postgres:15"));
 
-        let (outcome, _) = service.apply_event(repository_event(h2, None)).unwrap();
+        let (outcome, snap) = service.apply_event(repository_event(id, None)).unwrap();
         assert_eq!(outcome, PolicyOutcome::Unset);
-        assert_eq!(service.status(&h2), None);
+        assert!(snap.is_none());
+        assert_eq!(service.status(&id), None);
     }
 
     #[test]
-    fn should_reject_signed_by_invalid_types_mismatched_hashes_and_duplicates() {
-        let mut service = ImagePolicyService::new(ContainerPolicy::InsecureAcceptAnything);
+    fn should_reject_duplicate_normalized_repository_scopes() {
+        let mut service = ImagePolicyService::default();
 
         let docker_id = Sha256Digest::hash(b"docker.io");
+        let docker_slash_id = Sha256Digest::hash(b"docker.io/");
+
         service
             .apply_event(repository_event(docker_id, Some("docker.io")))
             .unwrap();
-        service
-            .apply_event(type_event(docker_id, Some("Reject")))
-            .unwrap();
-        assert!(!service.is_allowed("postgres:15"));
-
-        // 1. SignedBy must fail with UnsupportedSignedBy and leave the existing Reject rule enforced
-        let err = service
-            .apply_event(type_event(docker_id, Some("SignedBy")))
-            .unwrap_err();
-        assert!(matches!(err, PolicyError::UnsupportedSignedBy));
-        assert!(!service.is_allowed("postgres:15"));
-
-        // 2. InsecureAcceptAnything and unknown types are rejected on dynamic ImagePolicy
-        let err = service
-            .apply_event(type_event(docker_id, Some("InsecureAcceptAnything")))
-            .unwrap_err();
-        assert!(matches!(err, PolicyError::InvalidPolicyType(_)));
 
         let err = service
-            .apply_event(type_event(docker_id, Some("Unknown")))
+            .apply_event(repository_event(docker_slash_id, Some("docker.io/")))
             .unwrap_err();
-        assert!(matches!(err, PolicyError::InvalidPolicyType(_)));
+        assert!(matches!(err, PolicyError::DuplicateRepository(s) if s == "docker.io"));
 
-        // 3. Invalid keyId (not a 64-char lowercase hex sha256)
-        let err = service
-            .apply_event(key_id_event(docker_id, Some("not-a-sha256")))
-            .unwrap_err();
-        assert!(matches!(err, PolicyError::InvalidKeyId(_)));
-
-        // 4. registry_id != sha256(raw_scope)
-        let wrong_id = Sha256Digest::hash(b"quay.io");
-        let err = service
-            .apply_event(repository_event(wrong_id, Some("ghcr.io")))
-            .unwrap_err();
-        assert!(matches!(err, PolicyError::RegistryIdMismatch { .. }));
-
-        // 5. Duplicate normalized repository scope across distinct hashes ("index.docker.io" -> "docker.io")
         let legacy_docker_id = Sha256Digest::hash(b"index.docker.io");
         let err = service
             .apply_event(repository_event(legacy_docker_id, Some("index.docker.io")))
@@ -907,21 +1608,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_keep_error_status_on_partial_invalid_rule_during_sync() {
+    async fn should_keep_error_status_on_partial_invalid_rule_and_missing_key_during_sync() {
         let mut service = ImagePolicyService::new(ContainerPolicy::InsecureAcceptAnything);
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
         let mut seq = Sequence::new();
 
         let bad_scope = "quay.io/my-org/app:latest";
         let bad_id = Sha256Digest::hash(bad_scope.as_bytes());
-        let stale_id = Sha256Digest::hash(b"gcr.io/old-project");
+        let signed_scope = "quay.io/signed-org";
+        let signed_id = Sha256Digest::hash(signed_scope.as_bytes());
+        let missing_key_id = Sha256Digest::hash(b"missing-public-key");
+        let stale_policy_id = Sha256Digest::hash(b"gcr.io/old-project");
+        let stale_key_id = Sha256Digest::hash(b"old-public-key");
 
+        device
+            .expect_interface_props()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("io.edgehog.devicemanager.PublicKey"))
+            .returning(|_| Ok(Vec::new()));
+
+        device
+            .expect_interface_props()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(
+                "io.edgehog.devicemanager.apps.AvailablePublicKeys",
+            ))
+            .returning(move |_| {
+                Ok(vec![StoredProp {
+                    interface: "io.edgehog.devicemanager.apps.AvailablePublicKeys".to_string(),
+                    path: format!("/{stale_key_id}/status"),
+                    value: AstarteData::String("Present".to_string()),
+                    interface_major: 0,
+                    ownership: Ownership::Device,
+                }])
+            });
+
+        let missing_key_id_str = missing_key_id.to_string();
         expect_stored_image_policies(
             &mut device,
             &mut seq,
             &[
                 (bad_id, "repository", bad_scope),
                 (bad_id, "type", "Reject"),
+                (signed_id, "repository", signed_scope),
+                (signed_id, "type", "SignedBy"),
+                (signed_id, "keyId", &missing_key_id_str),
             ],
         );
 
@@ -929,15 +1662,46 @@ mod tests {
             &mut device,
             &mut seq,
             vec![stored_available_image_policy_prop(
-                stale_id,
+                stale_policy_id,
                 ImagePolicyStatus::Present,
             )],
         );
 
-        // Stale policy must be unset first
-        expect_available_image_policy_unset(&mut device, &mut seq, &stale_id);
+        // Stale public key must be unset
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{stale_key_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
 
-        // Must report Error once for bad_id (and NOT overwrite it with Missing afterwards)
+        // Referenced missing key must be published as Missing
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{missing_key_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        // Stale policy must be unset
+        expect_available_image_policy_unset(&mut device, &mut seq, &stale_policy_id);
+
+        // SignedBy rule with missing key reports Missing on AvailableImagePolicies
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &signed_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // Invalid rule reports Error once for bad_id
         expect_available_image_policy_send(
             &mut device,
             &mut seq,
@@ -945,8 +1709,218 @@ mod tests {
             ImagePolicyStatus::Error,
         );
 
-        let applied = service.sync_image_policies(&mut device).await.unwrap();
-        assert!(!applied);
+        let applied = service.sync_policies_and_keys(&mut device).await.unwrap();
+        // Fail-closed SignedBy rule built the matcher
+        assert!(applied);
+        assert_eq!(
+            service.policy_for("quay.io/signed-org/app:1.0"),
+            ContainerPolicy::Reject
+        );
+    }
+
+    #[tokio::test]
+    async fn should_publish_missing_available_public_key_and_cross_trigger_on_key_arrival_and_unset()
+     {
+        let (ca_pem, pub_pem, _, _) = generate_ca_and_leaf_cert(true, true);
+        let truststore = TrustStore::from_bundle_bytes(&ca_pem).unwrap();
+        let mut service = ImagePolicyService::with_truststore(
+            ContainerPolicy::InsecureAcceptAnything,
+            Some(truststore),
+        );
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        let scope = "quay.io/my-org";
+        let reg_id = Sha256Digest::hash(scope.as_bytes());
+        let key_id = Sha256Digest::hash(&pub_pem);
+
+        // 1. Set repository -> AvailableImagePolicies = Missing
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 2. Set type = SignedBy -> AvailableImagePolicies = Missing
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 3. Set keyId = key_id (does not exist yet) -> AvailablePublicKeys = Missing, then AvailableImagePolicies = Missing
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 4. PublicKey arrives -> AvailablePublicKeys = Present, PublicKeyEvent = Created,
+        //    AND cross-triggers AvailableImagePolicies = Present + ImagePolicyEvent = Created!
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Present")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let path_exp = format!("/{key_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.PublicKeyEvent"
+                        && path == path_exp
+                        && data.get("status") == Some(&AstarteData::from("Created"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Present,
+        );
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let path_exp = format!("/{reg_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
+                        && path == path_exp
+                        && data.get("status") == Some(&AstarteData::from("Created"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        // 5. PublicKey is unset while policy STILL references it -> AvailablePublicKeys = Missing,
+        //    PublicKeyEvent = Removed, AND AvailableImagePolicies transitions back to Missing!
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let path_exp = format!("/{key_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.PublicKeyEvent"
+                        && path == path_exp
+                        && data.get("status") == Some(&AstarteData::from("Removed"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 6. Unset keyId on the policy -> no policy references key_id anymore -> AvailablePublicKeys is unset!
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
+                predicate::eq(format!("/{reg_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        service
+            .handle_image_policy(&mut device, repository_event(reg_id, Some(scope)))
+            .await;
+        assert!(
+            service
+                .handle_image_policy(&mut device, type_event(reg_id, Some("SignedBy")))
+                .await
+                .is_some()
+        );
+        service
+            .handle_image_policy(&mut device, key_id_event(reg_id, Some(&key_id.to_string())))
+            .await;
+
+        // Arrival of PublicKey transitions rule to SignedBy(key_id)
+        let snap = service
+            .handle_public_key(
+                &mut device,
+                PublicKey::from_event(public_key_event(
+                    &format!("/image/signing/{key_id}"),
+                    Some(pub_pem),
+                ))
+                .unwrap(),
+            )
+            .await;
+        assert!(snap.is_some());
+        assert_eq!(
+            service.policy_for("quay.io/my-org/app:1.0"),
+            ContainerPolicy::SignedBy(key_id)
+        );
+
+        // Unsetting PublicKey reverts rule to fail-closed Reject
+        let snap = service
+            .handle_public_key(
+                &mut device,
+                PublicKey::from_event(public_key_event(&format!("/image/signing/{key_id}"), None))
+                    .unwrap(),
+            )
+            .await;
+        assert!(snap.is_some());
+        assert_eq!(
+            service.policy_for("quay.io/my-org/app:1.0"),
+            ContainerPolicy::Reject
+        );
+
+        // Unsetting keyId unsets AvailablePublicKeys
+        service
+            .handle_image_policy(&mut device, key_id_event(reg_id, None))
+            .await;
     }
 
     #[tokio::test]
@@ -1161,6 +2135,22 @@ mod tests {
             .in_sequence(&mut seq)
             .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
 
+        device
+            .expect_interface_props()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("io.edgehog.devicemanager.PublicKey"))
+            .returning(|_| Ok(Vec::new()));
+
+        device
+            .expect_interface_props()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(
+                "io.edgehog.devicemanager.apps.AvailablePublicKeys",
+            ))
+            .returning(|_| Ok(Vec::new()));
+
         expect_stored_image_policies(
             &mut device,
             &mut seq,
@@ -1211,8 +2201,13 @@ mod tests {
         );
         // 2. Complete rule -> Present status and Created event
         expect_policy_created(&mut device, &mut seq, &registry_id);
-        // 3. SignedBy -> Error status and Error event, keeping previous Reject rule active
-        expect_policy_error(&mut device, &mut seq, &registry_id);
+        // 3. SignedBy without keyId -> rule becomes incomplete (Missing), while still failing closed
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
         // 4. Invalid scope -> Error status and Error event
         expect_policy_error(&mut device, &mut seq, &registry_id);
         // 5. Unset repository -> incomplete again -> Missing status
@@ -1427,5 +2422,575 @@ mod tests {
             None,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn should_report_public_key_status_and_events() {
+        let tempdir = TempDir::new().unwrap();
+
+        let (ca_pem, raw_key, _, _) = generate_ca_and_leaf_cert(true, true);
+        let truststore = TrustStore::from_bundle_bytes(&ca_pem).unwrap();
+        let policies = ImagePolicyService::with_truststore(
+            ContainerPolicy::InsecureAcceptAnything,
+            Some(truststore),
+        );
+        let key_id = crate::requests::public_key::tests::key_id_for(&raw_key);
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // Valid key -> Present status and Created event
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Present")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let event_endpoint = format!("/{key_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.PublicKeyEvent"
+                        && path == event_endpoint
+                        && data.get("status") == Some(&AstarteData::from("Created"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        // Empty blob -> Error status and Error event
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Error")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let event_endpoint = format!("/{key_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.PublicKeyEvent"
+                        && path == event_endpoint
+                        && data.get("status") == Some(&AstarteData::from("Error"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        // Unset -> the status property is unset and Removed event is sent
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf({
+                let event_endpoint = format!("/{key_id}");
+                move |interface, path, data, _| {
+                    interface == "io.edgehog.devicemanager.apps.PublicKeyEvent"
+                        && path == event_endpoint
+                        && data.get("status") == Some(&AstarteData::from("Removed"))
+                }
+            })
+            .returning(|_, _, _, _| Ok(()));
+
+        let (mut service, mut handle, mut events) =
+            mock_service_with_policies(&tempdir, client, device, policies).await;
+
+        // Valid key
+        let req = ContainerRequest::from_event(public_key_event(
+            &format!("/image/signing/{key_id}"),
+            Some(raw_key),
+        ))
+        .unwrap();
+        handle
+            .on_event(&CancellationToken::new(), req)
+            .await
+            .unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
+
+        // Empty blob
+        let req = ContainerRequest::from_event(public_key_event(
+            &format!("/image/signing/{key_id}"),
+            Some(Vec::new()),
+        ))
+        .unwrap();
+        handle
+            .on_event(&CancellationToken::new(), req)
+            .await
+            .unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
+
+        // Unset
+        let req = ContainerRequest::from_event(public_key_event(
+            &format!("/image/signing/{key_id}"),
+            None,
+        ))
+        .unwrap();
+        handle
+            .on_event(&CancellationToken::new(), req)
+            .await
+            .unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn should_pull_signed_image_pinned_by_digest_and_reject_unsigned_image() {
+        use crate::requests::{ReqUuid, image::CreateImage};
+        use crate::service::sigstore::tests::{MockCosignProvider, make_layer_signed_by_pem_key};
+        use bollard::models::ImageInspect;
+        use futures::{StreamExt, stream};
+
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+        let deployment_id = Uuid::new_v4();
+
+        let signed_ref = "quay.io/my-org/signed-app:1.0";
+        let unsigned_ref = "quay.io/my-org/unsigned-app:1.0";
+        let verified_digest =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let unsigned_digest =
+            "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+        let (ca_pem, pub_pem, _, leaf_key_pem) = generate_ca_and_leaf_cert(true, true);
+        let truststore = TrustStore::from_bundle_bytes(&ca_pem).unwrap();
+        let signed_layer = make_layer_signed_by_pem_key(&leaf_key_pem, signed_ref, verified_digest);
+        let key_id = crate::requests::public_key::tests::key_id_for(&pub_pem);
+        let reg_id = registry_id_for("quay.io/my-org");
+
+        let cosign_provider = MockCosignProvider::default();
+        cosign_provider.insert(signed_ref, verified_digest, vec![signed_layer]);
+        cosign_provider.insert(unsigned_ref, unsigned_digest, Vec::new());
+
+        let policies = ImagePolicyService::with_cosign_provider(
+            ContainerPolicy::InsecureAcceptAnything,
+            Some(truststore),
+            cosign_provider,
+        );
+
+        let signed_img_req = CreateImage {
+            id: ReqUuid(Uuid::new_v4()),
+            deployment_id: ReqUuid(deployment_id),
+            reference: signed_ref.to_string(),
+            registry_auth: None,
+            pull_policy: Some("IfNotPresent".to_string()),
+        };
+        let unsigned_img_req = CreateImage {
+            id: ReqUuid(Uuid::new_v4()),
+            deployment_id: ReqUuid(deployment_id),
+            reference: unsigned_ref.to_string(),
+            registry_auth: None,
+            pull_policy: Some("IfNotPresent".to_string()),
+        };
+
+        let pulled_inspect = ImageInspect {
+            id: Some("sha256:local-image-id".to_string()),
+            repo_tags: Some(vec![signed_ref.to_string()]),
+            repo_digests: Some(vec![format!("quay.io/my-org/signed-app@{verified_digest}")]),
+            size: Some(42),
+            ..Default::default()
+        };
+
+        let mut client = crate::mock::MockDocker::new();
+        let mut docker_seq = Sequence::new();
+
+        // 1. Publish signed_img_req -> inspect returns 404 (Missing)
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut docker_seq)
+            .with(predicate::eq(signed_ref.to_string()), predicate::always())
+            .returning(|_, _| Err(crate::tests::not_found_response()));
+
+        // 2. ImageResource::up(signed_img_req):
+        //    - fetch -> inspect 404
+        //    - create -> pull_pinned pulls quay.io/my-org/signed-app@<verified_digest>,
+        //      tags quay.io/my-org/signed-app:1.0, and inspects!
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut docker_seq)
+            .with(predicate::eq(signed_ref.to_string()), predicate::always())
+            .returning(|_, _| Err(crate::tests::not_found_response()));
+
+        let expected_pinned = format!("quay.io/my-org/signed-app@{verified_digest}");
+        client
+            .expect_create_image()
+            .once()
+            .in_sequence(&mut docker_seq)
+            .withf(move |opts, _, _| {
+                opts.as_ref().and_then(|o| o.from_image.as_deref())
+                    == Some(expected_pinned.as_str())
+            })
+            .returning(|_, _, _| stream::empty().boxed());
+
+        let expected_pinned_for_tag = format!("quay.io/my-org/signed-app@{verified_digest}");
+        client
+            .expect_tag_image()
+            .once()
+            .in_sequence(&mut docker_seq)
+            .withf(move |img, opts| {
+                img == expected_pinned_for_tag
+                    && opts.as_ref().and_then(|o| o.repo.as_deref())
+                        == Some("quay.io/my-org/signed-app")
+                    && opts.as_ref().and_then(|o| o.tag.as_deref()) == Some("1.0")
+            })
+            .returning(|_, _| Ok(()));
+
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut docker_seq)
+            .with(predicate::eq(signed_ref.to_string()), predicate::always())
+            .returning({
+                let pulled_inspect = pulled_inspect.clone();
+                move |_, _| Ok(pulled_inspect.clone())
+            });
+
+        // 3. Publish unsigned_img_req -> inspect 404; up(unsigned_img_req) -> inspect 404,
+        //    then signature verification fails BEFORE create_image is ever called!
+        client
+            .expect_inspect_image()
+            .times(2)
+            .in_sequence(&mut docker_seq)
+            .with(predicate::eq(unsigned_ref.to_string()), predicate::always())
+            .returning(|_, _| Err(crate::tests::not_found_response()));
+
+        let client = Docker::from(client);
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // Configure PublicKey + SignedBy policy
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Present")),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(|_, _, _, _| Ok(()));
+
+        device
+            .expect_set_property()
+            .times(2)
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
+                predicate::eq(format!("/{reg_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        expect_policy_created(&mut device, &mut seq, &reg_id);
+
+        // Signed image publish + pull
+        expect_status_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&signed_img_req.id.0),
+            AvailableImageStatus::Received,
+        );
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&signed_img_req.id.0),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&signed_img_req.id.0),
+            AvailableImageStatus::Missing,
+        );
+        expect_status_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&signed_img_req.id.0),
+            AvailableImageStatus::Pulling,
+        );
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::with_inspect(&signed_img_req.id.0, pulled_inspect, true),
+            AvailableImageStatus::Pulled,
+        );
+
+        // Unsigned image publish + rejected pull (ImageEvent Error)
+        expect_status_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&unsigned_img_req.id.0),
+            AvailableImageStatus::Received,
+        );
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&unsigned_img_req.id.0),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&unsigned_img_req.id.0),
+            AvailableImageStatus::Missing,
+        );
+        expect_image_event(
+            &mut device,
+            &mut seq,
+            &unsigned_img_req.id.0,
+            ImageEventStatus::Error,
+        );
+
+        let (mut service, mut handle, mut events) =
+            mock_service_with_policies(&tempdir, client, device, policies).await;
+
+        // Send PublicKey + ImagePolicy(SignedBy)
+        for dev_event in [
+            public_key_event(&format!("/image/signing/{key_id}"), Some(pub_pem)),
+            image_policy_event(
+                &format!("/policy/{reg_id}/repository"),
+                Some("quay.io/my-org"),
+            ),
+            image_policy_event(
+                &format!("/policy/{reg_id}/keyId"),
+                Some(&key_id.to_string()),
+            ),
+            image_policy_event(&format!("/policy/{reg_id}/type"), Some("SignedBy")),
+        ] {
+            let req = ContainerRequest::from_event(dev_event).unwrap();
+            handle.on_event(&cancel, req).await.unwrap();
+            service.on_event(events.recv().await.unwrap()).await;
+        }
+
+        // Pull signed image -> succeeds!
+        let req =
+            ContainerRequest::from_event(create_image_request_event(&signed_img_req)).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
+
+        ImageResource::up(service.context(signed_img_req.id.0))
+            .await
+            .unwrap();
+
+        // Pull unsigned image -> fails with SignatureVerificationFailed!
+        let req =
+            ContainerRequest::from_event(create_image_request_event(&unsigned_img_req)).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
+
+        let err = ImageResource::up(service.context(unsigned_img_req.id.0))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ResourceError::SignatureVerificationFailed { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn should_reevaluate_pulled_images_and_cache_signed_by_outcomes() {
+        use crate::requests::{ReqUuid, image::CreateImage};
+        use crate::service::sigstore::tests::{MockCosignProvider, make_layer_signed_by_pem_key};
+        use bollard::models::ImageInspect;
+        use edgehog_store::models::containers::image::ImageStatus;
+
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+        let deployment_id = Uuid::new_v4();
+        let image_id = Uuid::new_v4();
+
+        let img_ref = "quay.io/my-org/app:1.0";
+        let manifest_digest =
+            "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+        let (ca_pem, pub_pem, _, leaf_key_pem) = generate_ca_and_leaf_cert(true, true);
+        let truststore = TrustStore::from_bundle_bytes(&ca_pem).unwrap();
+        let signed_layer = make_layer_signed_by_pem_key(&leaf_key_pem, img_ref, manifest_digest);
+        let key_id = crate::requests::public_key::tests::key_id_for(&pub_pem);
+        let reg_id = registry_id_for("quay.io/my-org");
+
+        let cosign_provider = MockCosignProvider::default();
+        cosign_provider.insert(img_ref, manifest_digest, vec![signed_layer]);
+
+        let policies = ImagePolicyService::with_cosign_provider(
+            ContainerPolicy::InsecureAcceptAnything,
+            Some(truststore),
+            cosign_provider.clone(),
+        );
+
+        let inspect = ImageInspect {
+            id: Some("sha256:cached-id".to_string()),
+            repo_tags: Some(vec![img_ref.to_string()]),
+            repo_digests: Some(vec![format!("quay.io/my-org/app@{manifest_digest}")]),
+            size: Some(123),
+            ..Default::default()
+        };
+
+        let mut client = crate::mock::MockDocker::new();
+        // Inspected once on PublicKey arrival reevaluation, and once on subsequent fetch (hitting verification_cache!)
+        client
+            .expect_inspect_image()
+            .times(2)
+            .returning(move |_, _| Ok(inspect.clone()));
+
+        let client = Docker::from(client);
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // 1. repository -> AvailableImagePolicies = Missing
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 2. type = SignedBy (before key arrives) -> AvailableImagePolicies = Missing,
+        //    AND fail-closed re-evaluation flips pulled image verified -> false!
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+        expect_verified_send(&mut device, &mut seq, &image_id, false);
+
+        // 3. keyId = key_id (key not present yet) -> AvailablePublicKeys = Missing, AvailableImagePolicies = Missing
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Missing")),
+            )
+            .returning(|_, _, _| Ok(()));
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &reg_id,
+            ImagePolicyStatus::Missing,
+        );
+
+        // 4. PublicKey arrives -> AvailablePublicKeys = Present, PublicKeyEvent = Created,
+        //    AvailableImagePolicies = Present, ImagePolicyEvent = Created,
+        //    AND pulled image verified flips -> true!
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailablePublicKeys"),
+                predicate::eq(format!("/{key_id}/status")),
+                predicate::eq(AstarteData::from("Present")),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(|_, _, _, _| Ok(()));
+        expect_policy_created(&mut device, &mut seq, &reg_id);
+        expect_verified_send(&mut device, &mut seq, &image_id, true);
+
+        // 5. Subsequent ImageResource::fetch uses cached verification without hitting MockCosignProvider again
+        device
+            .expect_set_property()
+            .times(7)
+            .in_sequence(&mut seq)
+            .returning(|_, _, _| Ok(()));
+
+        let (mut service, mut handle, mut events) =
+            mock_service_with_policies(&tempdir, client, device, policies).await;
+
+        service
+            .store
+            .create_image(CreateImage {
+                id: ReqUuid(image_id),
+                deployment_id: ReqUuid(deployment_id),
+                reference: img_ref.to_string(),
+                registry_auth: None,
+                pull_policy: None,
+            })
+            .await
+            .unwrap();
+        service
+            .store
+            .update_image_status(image_id, ImageStatus::Pulled)
+            .await
+            .unwrap();
+
+        for dev_event in [
+            image_policy_event(
+                &format!("/policy/{reg_id}/repository"),
+                Some("quay.io/my-org"),
+            ),
+            image_policy_event(&format!("/policy/{reg_id}/type"), Some("SignedBy")),
+            image_policy_event(
+                &format!("/policy/{reg_id}/keyId"),
+                Some(&key_id.to_string()),
+            ),
+            public_key_event(&format!("/image/signing/{key_id}"), Some(pub_pem)),
+        ] {
+            let req = ContainerRequest::from_event(dev_event).unwrap();
+            handle.on_event(&cancel, req).await.unwrap();
+            service.on_event(events.recv().await.unwrap()).await;
+        }
+
+        assert_eq!(cosign_provider.call_count(), 1);
+
+        // Fetch again -> must use verification_cache without calling cosign_provider a second time
+        let mut ctx = service.context(image_id);
+        ImageResource::fetch(&mut ctx).await.unwrap();
+        assert_eq!(cosign_provider.call_count(), 1);
     }
 }

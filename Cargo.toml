@@ -97,12 +97,14 @@ itertools = "0.15.0"
 minicbor = "2.2.2"
 minicbor-io = "0.23.0"
 mockall = "0.14.0"
+pem = { version = "4.0.0", default-features = false, features = ["std"] }
 pin-project = "1.1.13"
 pretty_assertions = "1.4.1"
 procfs = "0.18.0"
 prost = "0.14.4"
 prost-build = "0.14.4"
 prost-types = "0.14.4"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.1", default-features = false }
 rstest = "0.28.0"
 # Version required by diesel
@@ -112,6 +114,7 @@ rustix = "1.1.4"
 rustls = "0.23.40"
 serde = "1.0.228"
 serde_json = "1.0.150"
+sigstore = { version = "0.15.1", default-features = false, features = ["cosign", "rustls-tls"] }
 sysinfo = "0.38.4"
 systemd = "0.11.1"
 tempfile = "3.27.0"
@@ -134,6 +137,7 @@ uuid = "1.23.1"
 walkdir = "2.5.0"
 wifiscanner = "0.5.1"
 windows-sys = "0.61.2"
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 zbus = { version = "6.2.0", default-features = false }
 
 [dependencies]

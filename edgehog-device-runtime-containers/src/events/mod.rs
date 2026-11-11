@@ -46,6 +46,7 @@ pub(crate) mod file_bind;
 pub(crate) mod image;
 pub(crate) mod image_policy;
 pub(crate) mod network;
+pub(crate) mod public_key;
 pub(crate) mod volume;
 
 /// Sends a datastream of a container envet.

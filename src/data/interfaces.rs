@@ -268,6 +268,13 @@ fn add_containers<C, S>(
     );
     const APPS_IMAGE_POLICY_EVENT: &str =
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.apps.ImagePolicyEvent.json");
+    const APPS_PUBLIC_KEY: &str =
+        include_str!("../../deps/interfaces/io.edgehog.devicemanager.PublicKey.json");
+    const APPS_AVAILABLE_PUBLIC_KEYS: &str = include_str!(
+        "../../deps/interfaces/io.edgehog.devicemanager.apps.AvailablePublicKeys.json"
+    );
+    const APPS_PUBLIC_KEY_EVENT: &str =
+        include_str!("../../deps/interfaces/io.edgehog.devicemanager.apps.PublicKeyEvent.json");
     const APPS_STATS_CONTAINER_BLKIO: &str = include_str!(
         "../../deps/interfaces/io.edgehog.devicemanager.apps.stats.ContainerBlkio.json"
     );
@@ -324,6 +331,9 @@ fn add_containers<C, S>(
             .interface_str(APPS_IMAGE_POLICY)?
             .interface_str(APPS_AVAILABLE_IMAGE_POLICIES)?
             .interface_str(APPS_IMAGE_POLICY_EVENT)?
+            .interface_str(APPS_PUBLIC_KEY)?
+            .interface_str(APPS_AVAILABLE_PUBLIC_KEYS)?
+            .interface_str(APPS_PUBLIC_KEY_EVENT)?
             .interface_str(APPS_STATS_CONTAINER_BLKIO)?
             .interface_str(APPS_STATS_CONTAINER_CPU)?
             .interface_str(APPS_STATS_CONTAINER_MEMORY)?
