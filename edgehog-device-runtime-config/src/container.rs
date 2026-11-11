@@ -18,12 +18,14 @@
 
 //! Configure the Edgehog Container service.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Mergiable;
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersConfig {
     /// Flag to enable the container service
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,11 @@ pub struct ContainersConfig {
     /// Maximum number of retries for the initialization of the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<usize>,
+    /// Optional path to a PEM certificate bundle whose X.509 certificates (trusted CAs and
+    /// `codeSigning` leaf certificates) are loaded into the truststore and reported to Edgehog
+    /// for `SignedBy` image policies
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truststore: Option<PathBuf>,
     /// Pulling policy for various containers
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policies: Option<DefaultPolicies>,
@@ -45,12 +52,14 @@ impl Mergiable for ContainersConfig {
             enabled,
             required,
             max_retries,
+            truststore,
             policies,
         } = value;
 
         self.enabled = enabled.or(self.enabled);
         self.required = required.or(self.required);
         self.max_retries = max_retries.or(self.max_retries);
+        self.truststore = truststore.or(self.truststore.take());
         self.policies.merge(policies);
     }
 }
@@ -99,6 +108,7 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: Some(true),
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
             policies: mock_default_policies(),
         })
     }
@@ -137,6 +147,7 @@ pub(crate) mod tests {
             enabled: Some(false),
             required: None,
             max_retries: None,
+            truststore: None,
             policies: None,
         };
 
@@ -156,15 +167,17 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
             policies: Some(DefaultPolicies {
                 default: Some(PolicyType::InsecureAcceptAnything),
             }),
         };
 
-        let override_cfg = ContainersConfig {
+        let preserve_truststore = ContainersConfig {
             enabled: None,
             required: Some(false),
             max_retries: Some(5),
+            truststore: None,
             policies: Some(DefaultPolicies {
                 default: Some(PolicyType::Reject),
             }),
@@ -174,12 +187,30 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: Some(false),
             max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
             policies: Some(DefaultPolicies {
                 default: Some(PolicyType::Reject),
             }),
         };
 
-        base.merge(override_cfg);
+        base.merge(preserve_truststore);
+
+        assert_eq!(base, exp);
+
+        base.merge(ContainersConfig {
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            ..Default::default()
+        });
+
+        let exp = ContainersConfig {
+            enabled: Some(true),
+            required: Some(false),
+            max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
+        };
 
         assert_eq!(base, exp);
     }

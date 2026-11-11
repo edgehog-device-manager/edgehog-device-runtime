@@ -28,7 +28,9 @@ use edgehog_store::models::containers::deployment::DeploymentStatus;
 use tracing::{debug, error, info, instrument};
 use uuid::Uuid;
 
-use crate::service::image_policy::{ImagePolicyService, PolicySnapshot};
+use crate::service::image_policy::{
+    ContainerPolicy, ImagePolicyService, PolicySnapshot, PublicKeyUpdate,
+};
 use crate::{
     Docker,
     error::DockerError,
@@ -44,6 +46,7 @@ use crate::{
         ReqError,
         deployment::{CommandValue, DeploymentCommand, DeploymentUpdate},
         image_policy::ImagePolicy,
+        public_key::PublicKey,
         volume::{self, VolumeCommand},
     },
     resource::{
@@ -54,12 +57,14 @@ use crate::{
         volume::VolumeResource,
     },
     store::{StateStore, StoreError},
+    util::Sha256Digest,
 };
 
 use self::events::ContainerEvent;
 
 pub mod events;
 pub mod image_policy;
+pub mod sigstore;
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -132,9 +137,11 @@ impl<D> Service<D> {
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
-        if self.policies.sync_image_policies(&mut self.device).await? {
-            self.reevaluate_pulled_images(None).await;
-        }
+        self.policies
+            .sync_policies_and_keys(&mut self.device)
+            .await?;
+        self.reevaluate_pulled_images(None).await;
+
         self.publish_received().await?;
 
         // Delete and stop must be before the start to ensure the ports and other resources are
@@ -300,6 +307,9 @@ impl<D> Service<D> {
             ContainerEvent::ImagePolicy(policy) => {
                 self.handle_image_policy(policy).await;
             }
+            ContainerEvent::PublicKey(key) => {
+                self.handle_public_key(key).await;
+            }
         }
     }
 
@@ -327,8 +337,6 @@ impl<D> Service<D> {
             let error = eyre::Report::new(err);
 
             error!(error = format!("{:#}", error), "couldn't delete deployment");
-
-            return;
         }
     }
 
@@ -366,22 +374,115 @@ impl<D> Service<D> {
         };
 
         for (id, reference) in images {
-            let verified = self.policies.is_allowed(&reference);
-
-            if prev.is_some_and(|p| p.is_allowed(&reference) == verified) {
+            let cur_policy = self.policies.policy_for(&reference);
+            let prev_policy = prev.map(|p| p.policy_for(&reference));
+            if prev_policy == Some(cur_policy) {
                 continue;
             }
 
-            if let Err(err) = AvailableImage::new(&id)
-                .send_verified(&mut self.device, verified)
-                .await
-            {
+            let prev_static = prev_policy.and_then(|p| p.static_verified());
+            self.evaluate_and_publish_verified(id, cur_policy, prev_static)
+                .await;
+        }
+    }
+
+    /// Re-evaluates already-pulled images governed by `SignedBy(key_id)` when `key_id`'s
+    /// availability changes.
+    #[instrument(skip_all)]
+    async fn reevaluate_pulled_images_for_key(&mut self, key_id: Sha256Digest)
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let images = match self.store.load_pulled_images().await {
+            Ok(images) => images,
+            Err(err) => {
                 error!(
                     error = %eyre::Report::new(err),
-                    %id,
-                    "couldn't publish verified status for image"
+                    "couldn't load pulled images to re-evaluate key update"
                 );
+
+                return;
             }
+        };
+
+        for (id, reference) in images {
+            let cur_policy = self.policies.policy_for(&reference);
+            if cur_policy == ContainerPolicy::SignedBy(key_id) {
+                self.evaluate_and_publish_verified(id, cur_policy, None)
+                    .await;
+            }
+        }
+    }
+
+    async fn evaluate_and_publish_verified(
+        &mut self,
+        id: Uuid,
+        cur_policy: ContainerPolicy,
+        prev_static: Option<bool>,
+    ) where
+        D: Client + Send + Sync + 'static,
+    {
+        let verified = match self.policies.known_verified(cur_policy) {
+            Some(v) => v,
+            None => {
+                let Some(mut img_res) = (match self.store.find_image(id).await {
+                    Ok(res) => res,
+                    Err(err) => {
+                        error!(
+                            error = format!("{:#}", eyre::Report::new(err)),
+                            %id,
+                            "couldn't load stored image during policy re-evaluation"
+                        );
+                        return;
+                    }
+                }) else {
+                    return;
+                };
+
+                match img_res.image.inspect(&self.client).await {
+                    Ok(Some(inspect)) => {
+                        self.policies
+                            .verify_pulled_image(&img_res.image, &inspect)
+                            .await
+                    }
+                    Ok(None) => return,
+                    Err(err) => {
+                        error!(
+                            error = format!("{:#}", eyre::Report::new(err)),
+                            %id,
+                            "couldn't inspect pulled image during policy re-evaluation"
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+
+        if prev_static.is_some_and(|old_v| old_v == verified) {
+            return;
+        }
+
+        if let Err(err) = AvailableImage::new(&id)
+            .send_verified(&mut self.device, verified)
+            .await
+        {
+            error!(
+                error = %eyre::Report::new(err),
+                %id,
+                "couldn't publish verified status for image"
+            );
+        }
+    }
+
+    #[instrument(skip_all)]
+    async fn handle_public_key(&mut self, key: PublicKey)
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let key_id = key.key_id;
+        if self.policies.handle_public_key(&mut self.device, key).await == PublicKeyUpdate::Updated
+        {
+            self.reevaluate_pulled_images_for_key(key_id).await;
         }
     }
 

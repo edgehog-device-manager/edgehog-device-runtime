@@ -16,15 +16,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use astarte_device_sdk::prelude::PropAccess;
 use edgehog_config::container::{ContainersConfig, DefaultPolicies, PolicyType};
-use edgehog_containers::properties::image_policy::ContainerPolicy as RuntimeContainerPolicy;
 use edgehog_containers::requests::ContainerRequest;
 use edgehog_containers::service::Service;
 use edgehog_containers::service::events::{ContainerEvent, EventError, ServiceHandle};
-use edgehog_containers::service::image_policy::ImagePolicyService;
+use edgehog_containers::service::image_policy::{DefaultContainerPolicy, ImagePolicyService};
+use edgehog_containers::service::sigstore::TrustStore;
 use edgehog_containers::store::StateStore;
 use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
@@ -52,14 +53,18 @@ pub const MAX_INIT_RETRIES: usize = 10;
 pub const CHANNEL_SIZE: usize = 64;
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainersArgs {
     pub(crate) enabled: bool,
     /// Flag to make the container service is required
     required: bool,
     /// Maximum number of retries for the initialization of the service
     max_retries: usize,
-    /// Pulling policy config for containers
+    /// Optional path to a PEM certificate bundle whose X.509 certificates (trusted CAs and
+    /// `codeSigning` leaf certificates) are loaded into the truststore and reported to Edgehog for
+    /// `SignedBy` image policies
+    pub truststore: Option<PathBuf>,
+    /// Pulling policy for various containers
     pub(crate) policies: DefaultPoliciesArgs,
 }
 
@@ -69,6 +74,7 @@ impl Default for ContainersArgs {
             enabled: true,
             required: false,
             max_retries: MAX_INIT_RETRIES,
+            truststore: None,
             policies: DefaultPoliciesArgs::default(),
         }
     }
@@ -80,6 +86,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled,
             required,
             max_retries,
+            truststore,
             policies,
         }) = value
         else {
@@ -90,6 +97,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled: enabled.unwrap_or(true),
             required: required.unwrap_or(false),
             max_retries: max_retries.unwrap_or(MAX_INIT_RETRIES),
+            truststore,
             policies: DefaultPoliciesArgs::from(policies),
         }
     }
@@ -99,7 +107,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefaultPoliciesArgs {
     /// Pulling policy applied when no repository-specific rule matches
-    pub default: RuntimeContainerPolicy,
+    pub default: DefaultContainerPolicy,
 }
 
 impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
@@ -109,8 +117,8 @@ impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
         };
 
         let default = match default.unwrap_or_default() {
-            PolicyType::InsecureAcceptAnything => RuntimeContainerPolicy::InsecureAcceptAnything,
-            PolicyType::Reject => RuntimeContainerPolicy::Reject,
+            PolicyType::InsecureAcceptAnything => DefaultContainerPolicy::InsecureAcceptAnything,
+            PolicyType::Reject => DefaultContainerPolicy::Reject,
         };
 
         Self { default }
@@ -128,7 +136,32 @@ pub(crate) async fn setup<D>(
 where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
-    let policies = ImagePolicyService::new(config.policies.default);
+    let truststore = match &config.truststore {
+        Some(path) => match TrustStore::from_file(path).await {
+            Ok(ts) => Some(ts),
+            Err(error) => {
+                error!(
+                    error = format!("{:#}", eyre::Report::new(error)),
+                    truststore = %path.display(),
+                    "couldn't load container truststore bundle"
+                );
+
+                if config.required {
+                    return Err(eyre!(
+                        "container runtime is required, but couldn't load truststore {}",
+                        path.display()
+                    ));
+                } else {
+                    debug!("container runtime not required in config");
+
+                    return Ok(None);
+                }
+            }
+        },
+        None => None,
+    };
+
+    let policies = ImagePolicyService::with_truststore(config.policies.default, truststore);
 
     // Try to connect to docker or fail.
     let client = match Docker::connect().await {
@@ -302,18 +335,20 @@ mod tests {
         assert!(args.enabled);
         assert!(!args.required);
         assert_eq!(args.max_retries, MAX_INIT_RETRIES);
+        assert_eq!(args.truststore, None);
         assert_eq!(args.policies, DefaultPoliciesArgs::default());
         assert_eq!(
             args.policies.default,
-            RuntimeContainerPolicy::InsecureAcceptAnything
+            DefaultContainerPolicy::InsecureAcceptAnything
         );
         assert_eq!(ContainersArgs::from(None), ContainersArgs::default());
     }
 
     #[test]
-    fn should_deserialize_containers_policy_config() {
+    fn should_deserialize_containers_policy_and_truststore_config() {
         let raw = r#"
 enabled = true
+truststore = "/etc/edgehog/containers-ca.pem"
 
 [policies]
 default = "Reject"
@@ -323,12 +358,16 @@ default = "Reject"
         let args = ContainersArgs::from(Some(cfg));
 
         assert_eq!(
+            args.truststore,
+            Some(PathBuf::from("/etc/edgehog/containers-ca.pem"))
+        );
+        assert_eq!(
             args.policies,
             DefaultPoliciesArgs {
-                default: RuntimeContainerPolicy::Reject,
+                default: DefaultContainerPolicy::Reject,
             }
         );
 
-        let _service = ImagePolicyService::new(args.policies.default);
+        let _service = ImagePolicyService::with_truststore(args.policies.default, None);
     }
 }

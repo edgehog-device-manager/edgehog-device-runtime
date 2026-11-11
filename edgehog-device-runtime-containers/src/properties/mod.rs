@@ -33,6 +33,7 @@ pub(crate) mod file_bind;
 pub(crate) mod image;
 pub mod image_policy;
 pub(crate) mod network;
+pub(crate) mod public_key;
 pub(crate) mod volume;
 
 /// Error returned when failing to publish a property

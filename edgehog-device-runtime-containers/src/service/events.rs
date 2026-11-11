@@ -45,6 +45,7 @@ use crate::{
         image::CreateImage,
         image_policy::ImagePolicy,
         network::CreateNetwork,
+        public_key::PublicKey,
         volume::{self, CreateVolume, VolumeCommand},
     },
     store::StateStore,
@@ -106,9 +107,9 @@ impl From<ContainerRequest> for Option<PersistRequest> {
                 VolumeRequest::VolumeCommand(volume_command),
             )),
             // Server-owned properties on `io.edgehog.devicemanager.apps.ImagePolicy` and
-            // `io.edgehog.devicemanager.apps.PublicKey` are already persisted by the Astarte
+            // `io.edgehog.devicemanager.PublicKey` are already persisted by the Astarte
             // SDK store and reloaded on initialization.
-            ContainerRequest::ImagePolicy(_) => None,
+            ContainerRequest::ImagePolicy(_) | ContainerRequest::PublicKey(_) => None,
         }
     }
 }
@@ -339,6 +340,8 @@ pub enum ContainerEvent {
     VolumeCmd(VolumeCommand),
     /// Image policy update event.
     ImagePolicy(ImagePolicy),
+    /// Public key property update event.
+    PublicKey(PublicKey),
     /// Container runtime event happened.
     ///
     /// We need to handle deletion or a container stopped outside of Edgehog.
@@ -424,6 +427,7 @@ impl From<&ContainerRequest> for ContainerEvent {
             ContainerRequest::DeploymentUpdate(update) => Self::DeploymentUpdate(*update),
             ContainerRequest::VolumeCommand(cmd) => Self::VolumeCmd(*cmd),
             ContainerRequest::ImagePolicy(policy) => Self::ImagePolicy(policy.clone()),
+            ContainerRequest::PublicKey(key) => Self::PublicKey(key.clone()),
         }
     }
 }
@@ -491,6 +495,14 @@ mod tests {
         ))
         .unwrap();
 
+        let raw_key = vec![0x30, 0x82];
+        let key_id = crate::requests::public_key::tests::key_id_for(&raw_key);
+        let public_key =
+            PublicKey::from_event(crate::requests::public_key::tests::public_key_event(
+                &format!("/image/signing/{key_id}"),
+                Some(raw_key),
+            ))
+            .unwrap();
         let cases = [
             (
                 ContainerRequest::Image(image.clone()),
@@ -551,6 +563,10 @@ mod tests {
             (
                 ContainerRequest::ImagePolicy(image_policy.clone()),
                 ContainerEvent::ImagePolicy(image_policy),
+            ),
+            (
+                ContainerRequest::PublicKey(public_key.clone()),
+                ContainerEvent::PublicKey(public_key),
             ),
         ];
 

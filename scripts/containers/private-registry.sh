@@ -2,7 +2,7 @@
 
 # This file is part of Edgehog.
 #
-# Copyright 2025 SECO Mind Srl
+# Copyright 2025, 2026 SECO Mind Srl
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -41,6 +41,8 @@ $command run \
     --entrypoint htpasswd \
     httpd:2 -Bbn testuser testpassword >$authdir/htpasswd
 
+$command rm -f registry >/dev/null 2>&1 || true
+
 $command run -d \
     -p 5000:5000 \
     --restart=always \
@@ -49,5 +51,4 @@ $command run -d \
     -e "REGISTRY_AUTH=htpasswd" \
     -e "REGISTRY_AUTH_HTPASSWD_REALM=Registry Realm" \
     -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
-    --replace \
     registry:3

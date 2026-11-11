@@ -30,24 +30,6 @@ use tracing::{error, warn};
 use super::Client;
 use crate::util::Sha256Digest;
 
-/// Policy action applied to matching container image repositories.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ContainerPolicy {
-    /// Accept and pull images without signature verification.
-    #[default]
-    InsecureAcceptAnything,
-    /// Reject pulling images matching this scope.
-    Reject,
-}
-
-impl ContainerPolicy {
-    /// Returns `true` if pulling an image is allowed under this policy.
-    #[must_use]
-    pub const fn is_allowed(self) -> bool {
-        matches!(self, Self::InsecureAcceptAnything)
-    }
-}
-
 /// Status of a policy rule reported on `io.edgehog.devicemanager.apps.AvailableImagePolicies`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImagePolicyStatus {
