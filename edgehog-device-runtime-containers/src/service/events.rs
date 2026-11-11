@@ -46,6 +46,7 @@ use crate::{
         image_policy::ImagePolicy,
         network::CreateNetwork,
         network_options::CreateNetworkOptions,
+        public_key::PublicKey,
         secret::CreateSecret,
         secret_ref::CreateSecretRef,
         volume::{self, CreateVolume, VolumeCommand},
@@ -120,9 +121,9 @@ impl From<ContainerRequest> for Option<PersistRequest> {
                 VolumeRequest::VolumeCommand(volume_command),
             )),
             // Server-owned properties on `io.edgehog.devicemanager.apps.ImagePolicy` and
-            // `io.edgehog.devicemanager.apps.PublicKey` are already persisted by the Astarte
+            // `io.edgehog.devicemanager.PublicKey` are already persisted by the Astarte
             // SDK store and reloaded on initialization.
-            ContainerRequest::ImagePolicy(_) => None,
+            ContainerRequest::ImagePolicy(_) | ContainerRequest::PublicKey(_) => None,
         }
     }
 }
@@ -373,6 +374,8 @@ pub enum ContainerEvent {
     VolumeCmd(VolumeCommand),
     /// Image policy update event.
     ImagePolicy(ImagePolicy),
+    /// Public key property update event.
+    PublicKey(PublicKey),
     /// Container runtime event happened.
     ///
     /// We need to handle deletion or a container stopped outside of Edgehog.
@@ -482,6 +485,7 @@ impl From<&ContainerRequest> for ContainerEvent {
             ContainerRequest::DeploymentUpdate(update) => Self::DeploymentUpdate(*update),
             ContainerRequest::VolumeCommand(cmd) => Self::VolumeCmd(*cmd),
             ContainerRequest::ImagePolicy(policy) => Self::ImagePolicy(policy.clone()),
+            ContainerRequest::PublicKey(key) => Self::PublicKey(key.clone()),
         }
     }
 }
@@ -558,89 +562,101 @@ mod tests {
             Some("Reject"),
         ))
         .unwrap();
+        let raw_key = vec![0x30, 0x82];
+        let key_id = crate::requests::public_key::tests::key_id_for(&raw_key);
+        let public_key =
+            PublicKey::from_event(crate::requests::public_key::tests::public_key_event(
+                &format!("/image/signing/{key_id}"),
+                Some(raw_key),
+            ))
+            .unwrap();
         let cases = [
-        (
-            ContainerRequest::Image(image.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::Image, image.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::Volume(volume.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::Volume, volume.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::Network(network.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::Network, network.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::DeviceMapping(device_mapping.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::DeviceMapping, device_mapping.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::DeviceRequest(device_request.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::DeviceRequest, device_request.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::NetworkOptions(Box::new(network_options.clone())),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::NetworkOptions, network_options.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::FileBind(file_bind.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::FileBind, file_bind.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::EnvFile(env_file.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::EnvFile, env_file.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::Secret(secret.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::Secret, secret.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::SecretRef(secret_ref.clone()),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::SecretRef, secret_ref.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::Container(Box::new(container.clone())),
-            ContainerEvent::Resource {
-                resource: Id::new(ResourceType::Container, container.id.0),
-                deployment: DEPLOYMENT_ID,
-            },
-        ),
-        (
-            ContainerRequest::ImagePolicy(image_policy.clone()),
-            ContainerEvent::ImagePolicy(image_policy),
-        ),
-    ];
+            (
+                ContainerRequest::Image(image.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Image, image.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::Volume(volume.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Volume, volume.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::Network(network.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Network, network.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::DeviceMapping(device_mapping.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::DeviceMapping, device_mapping.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::DeviceRequest(device_request.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::DeviceRequest, device_request.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::NetworkOptions(Box::new(network_options.clone())),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::NetworkOptions, network_options.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::FileBind(file_bind.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::FileBind, file_bind.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::EnvFile(env_file.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::EnvFile, env_file.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::Secret(secret.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Secret, secret.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::SecretRef(secret_ref.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::SecretRef, secret_ref.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::Container(Box::new(container.clone())),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Container, container.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::ImagePolicy(image_policy.clone()),
+                ContainerEvent::ImagePolicy(image_policy),
+            ),
+            (
+                ContainerRequest::PublicKey(public_key.clone()),
+                ContainerEvent::PublicKey(public_key),
+            ),
+        ];
 
         for (case, exp) in cases {
             let res = ContainerEvent::from(&case);

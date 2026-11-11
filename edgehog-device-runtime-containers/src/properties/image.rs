@@ -73,7 +73,7 @@ impl<'a> AvailableImage<'a> {
     where
         D: Client + Send + Sync + 'static,
     {
-        Self::send_field(self.id, device, Self::VERIFIED_ENDPOINT, verified).await
+        Self::send_opt_field(self.id, device, Self::VERIFIED_ENDPOINT, Some(verified)).await
     }
 }
 

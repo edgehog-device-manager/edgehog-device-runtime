@@ -1,0 +1,86 @@
+{
+  "events": [
+    {
+      "interface": "io.edgehog.devicemanager.PublicKey",
+      "path": "/image/signing/30dce1b8ee06ae41627db5a1e7c341b58d73e7ae7a4561761efb6a83163e4f01",
+      "data": "MIIB3zCCAYagAwIBAgIUVWxwAbuB7cH8iQGYjPdemz7IaL4wCgYIKoZIzj0EAwIwJzElMCMGA1UEAwwcRWRnZWhvZyBUZXN0IEludGVybWVkaWF0ZSBDQTAeFw0yNjEyMTQxMTQ0MzFaFw0yNzEyMTQxMTQ0MzFaMB8xHTAbBgNVBAMMFEVkZ2Vob2cgSW1hZ2UgU2lnbmVyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE52zlPi015V6NpcDTiXEoSPyt3WR3+lh4zzjfy+ANigjddZUBcoN7EfDTltlgZBr8gBGlAdC2HSEmwKpNopGy0KOBlzCBlDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDAWBgNVHSUBAf8EDDAKBggrBgEFBQcDAzAcBgNVHREEFTATgRFzaWduZXJAZWRnZWhvZy5pbzAdBgNVHQ4EFgQU1FE204uUdTz1RBCQLItwodCGM7MwHwYDVR0jBBgwFoAUtRLisZru8Ls7goNqf+E4EVX5YegwCgYIKoZIzj0EAwIDRwAwRAIgQgo4nV8piP1V+jB4s1hIVtJWq9WK8rpbEYH5Yl+brPACIHDPakEvrX2xuMH/CESPUnOn4P5qcwCfkLsurWG5WTQx"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.ImagePolicy",
+      "path": "/policy/b33774411c440fdb857e9ee43c2adde6399d884f2fb0f53045f826e77ba13884/repository",
+      "data": "docker.io/lucasecomind/alpine"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.ImagePolicy",
+      "path": "/policy/b33774411c440fdb857e9ee43c2adde6399d884f2fb0f53045f826e77ba13884/type",
+      "data": "SignedBy"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.ImagePolicy",
+      "path": "/policy/b33774411c440fdb857e9ee43c2adde6399d884f2fb0f53045f826e77ba13884/keyId",
+      "data": "30dce1b8ee06ae41627db5a1e7c341b58d73e7ae7a4561761efb6a83163e4f01"
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateImageRequest",
+      "path": "/image",
+      "data": {
+        "id": "a3e6f9b5-2d4c-4e8f-8b32-7c9d5f1a4b23",
+        "deploymentId": "8c5d0f31-7a2b-49e4-a6f0-2e3a4b5c6d7e",
+        "reference": "docker.io/lucasecomind/alpine@sha256:21e91f43b0dba238cd3d2104c5d8ba4fc9901f7d80a08c68f87829c720e6da70",
+        "registryAuth": "",
+        "pullPolicy": "Always"
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateContainerRequest",
+      "path": "/container",
+      "data": {
+        "id": "5f7b2e04-9c3a-4d6f-8e2b-4a8c3d9f5b16",
+        "deploymentId": "8c5d0f31-7a2b-49e4-a6f0-2e3a4b5c6d7e",
+        "imageId": "a3e6f9b5-2d4c-4e8f-8b32-7c9d5f1a4b23",
+        "networkIds": [],
+        "volumeIds": [],
+        "deviceMappingIds": [],
+        "hostname": "",
+        "restartPolicy": "",
+        "cmd": ["sleep", "infinity"],
+        "env": [],
+        "binds": [],
+        "portBindings": [],
+        "networkMode": "bridge",
+        "extraHosts": ["host.docker.internal:host-gateway"],
+        "capAdd": ["CAP_CHOWN"],
+        "capDrop": ["CAP_KILL"],
+        "cpuPeriod": -1,
+        "cpuQuota": -1,
+        "cpuRealtimePeriod": -1,
+        "cpuRealtimeRuntime": -1,
+        "memory": -1,
+        "memoryReservation": -2,
+        "memorySwap": -2,
+        "memorySwappiness": -1,
+        "volumeDriver": "local",
+        "storageOptKeys": [],
+        "storageOptValues": [],
+        "readOnlyRootfs": false,
+        "tmpfsPaths": [],
+        "tmpfsOptions": [],
+        "privileged": false
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.CreateDeploymentRequest",
+      "path": "/deployment",
+      "data": {
+        "id": "8c5d0f31-7a2b-49e4-a6f0-2e3a4b5c6d7e",
+        "containers": ["5f7b2e04-9c3a-4d6f-8e2b-4a8c3d9f5b16"]
+      }
+    },
+    {
+      "interface": "io.edgehog.devicemanager.apps.DeploymentCommand",
+      "path": "/8c5d0f31-7a2b-49e4-a6f0-2e3a4b5c6d7e/command",
+      "data": "Start"
+    }
+  ]
+}
+

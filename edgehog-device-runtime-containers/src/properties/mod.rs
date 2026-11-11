@@ -34,6 +34,7 @@ pub(crate) mod image;
 pub mod image_policy;
 pub(crate) mod network;
 pub(crate) mod network_options;
+pub(crate) mod public_key;
 pub(crate) mod secret;
 pub(crate) mod secret_ref;
 pub(crate) mod volume;
