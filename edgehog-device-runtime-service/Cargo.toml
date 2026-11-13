@@ -51,5 +51,5 @@ astarte-test-utils.workspace = true
 edgehog-containers = { workspace = true, features = ["__mock"] }
 insta.workspace = true
 mockall.workspace = true
-tempfile.workspace = true
 pretty_assertions.workspace = true
+tempfile.workspace = true
