@@ -990,6 +990,7 @@ mod tests {
     use crate::network::{Network, NetworkId};
     use crate::properties::deployment::DeploymentStatus;
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
+    use crate::properties::network::AvailableNetworkStatus;
     use crate::properties::network_options::AvailableNetworkOptionsStatus;
     use crate::properties::secret::SecretStatus as PropertySecretStatus;
     use crate::properties::secret::tests::{
@@ -1234,15 +1235,24 @@ mod tests {
         device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
-        let endpoint = format!("/{id}/created");
         device
             .expect_set_property()
             .once()
             .in_sequence(seq)
             .with(
                 predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(endpoint.clone()),
+                predicate::eq(format!("/{id}/created")),
                 predicate::eq(AstarteData::Boolean(false)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{id}/status")),
+                predicate::eq(AstarteData::from(AvailableNetworkStatus::Received)),
             )
             .returning(|_, _, _| Ok(()));
 
@@ -1259,8 +1269,18 @@ mod tests {
             .in_sequence(seq)
             .with(
                 predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(endpoint),
+                predicate::eq(format!("/{id}/created")),
                 predicate::eq(AstarteData::Boolean(false)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{id}/status")),
+                predicate::eq(AstarteData::from(AvailableNetworkStatus::Missing)),
             )
             .returning(|_, _, _| Ok(()));
     }
@@ -1501,6 +1521,7 @@ mod tests {
         let volume = create_volume_req(deployment_id);
         let device_mapping = create_device_mapping_req(deployment_id);
         let device_request = create_device_request(deployment_id);
+
         let file_bind = create_file_bind_req(deployment_id);
         let env_file = create_env_file_req(deployment_id);
         let secret = create_secret_req(deployment_id);
@@ -1909,6 +1930,16 @@ mod tests {
                 predicate::eq(AstarteData::from(false)),
             )
             .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/status", network.id)),
+                predicate::eq(AstarteData::from(AvailableNetworkStatus::Missing)),
+            )
+            .returning(|_, _, _| Ok(()));
 
         client
             .expect_create_network()
@@ -1930,6 +1961,79 @@ mod tests {
                 predicate::eq(AstarteData::from(true)),
             )
             .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/status", network.id)),
+                predicate::eq(AstarteData::from(AvailableNetworkStatus::Present)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/statusIpam/subnets/key", network.id)),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/statusIpam/subnets/ipsInUse", network.id)),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!(
+                    "/{}/statusIpam/subnets/dynamicIpsAvailable",
+                    network.id
+                )),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/ipam/config/subnets", network.id)),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/ipam/config/ipRanges", network.id)),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/ipam/config/gateways", network.id)),
+            )
+            .returning(|_, _| Ok(()));
 
         let stored_file = tempdir.path().join("stored_file");
         tokio::fs::write(&stored_file, "Hello world!")
@@ -2484,6 +2588,16 @@ mod tests {
                 predicate::eq(AstarteData::Boolean(false)),
             )
             .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/status", network.id)),
+                predicate::eq(AstarteData::from(AvailableNetworkStatus::Missing)),
+            )
+            .returning(|_, _, _| Ok(()));
 
         device
             .expect_unset_property()
@@ -2492,6 +2606,15 @@ mod tests {
             .with(
                 predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
                 predicate::eq(format!("/{}/created", network.id)),
+            )
+            .returning(|_, _| Ok(()));
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
+                predicate::eq(format!("/{}/status", network.id)),
             )
             .returning(|_, _| Ok(()));
 
