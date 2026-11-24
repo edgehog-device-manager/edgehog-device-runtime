@@ -34,6 +34,8 @@ use edgehog_store::models::containers::container::{
 use edgehog_store::models::containers::container::{ContainerStatus, ContainerUlimit};
 use edgehog_store::models::containers::device_mapping::DeviceMapping;
 use edgehog_store::models::containers::device_request::DeviceRequest;
+use edgehog_store::models::containers::network_options::NetworkOptions;
+
 use edgehog_store::models::containers::file_bind::{EnvFile, FileBind};
 use edgehog_store::schema::containers::{
     container_add_capabilities, container_binds, container_blkio_device_read_bps,
@@ -48,7 +50,7 @@ use edgehog_store::schema::containers::{
     container_missing_env_files, container_missing_file_binds, container_missing_networks,
     container_missing_volumes, container_networks, container_port_bindings,
     container_readonly_paths, container_securityopts, container_storage_options, container_sysctls,
-    container_tmpfs, container_ulimits, containers, device_requests, images,
+    container_tmpfs, container_ulimits, containers, device_requests, images, network_options,
 };
 use tracing::{debug, instrument};
 use uuid::Uuid;
@@ -58,6 +60,7 @@ use crate::resource::container::ContainerResource;
 use crate::resource::env_file::EnvFileResource;
 use crate::resource::file_bind::FileBindResource;
 use crate::store::device_request::load_stored_device_request;
+use crate::store::network_options::load_stored_network_options_vec_fields;
 
 use super::{Result, StateStore};
 
@@ -318,6 +321,16 @@ impl StateStore {
                     let device_request = load_stored_device_request(reader, device_request)?;
 
                     resource.add_device_request(device_request);
+                }
+
+                let network_options_list = network_options::table
+                    .filter(network_options::container_id.eq(&id))
+                    .load::<NetworkOptions>(reader)?;
+                for network_options in network_options_list {
+                    let network_options_all_fields =
+                        load_stored_network_options_vec_fields(reader, network_options)?;
+
+                    resource.add_network_options(network_options_all_fields)
                 }
 
                 let cmds = container_cmds::table
@@ -623,7 +636,6 @@ pub(crate) mod tests {
             &file_bind,
             &env_file,
         );
-
         let mut exp = stored_container_full(container.id.0, &image);
         exp.status = ContainerStatus::Published;
 
@@ -720,7 +732,6 @@ pub(crate) mod tests {
             &file_bind,
             &env_file,
         );
-
         let exp = stored_container_full(container.id.0, &image);
 
         store.create_container(Box::new(container)).await.unwrap();
