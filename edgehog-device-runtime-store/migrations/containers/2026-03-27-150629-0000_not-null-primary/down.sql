@@ -8,12 +8,13 @@ CREATE TABLE IF NOT EXISTS container_port_bindings_old (
     PRIMARY KEY (container_id, port, host_ip, host_port)
 );
 
-INSERT OR IGNORE INTO container_port_bindings_old (
-    container_id,
-    port,
-    host_ip,
-    host_port
-)
+INSERT OR IGNORE INTO
+    container_port_bindings_old (
+        container_id,
+        port,
+        host_ip,
+        host_port
+    )
 SELECT
     container_id,
     port,
