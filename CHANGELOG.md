@@ -25,6 +25,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.3](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.2...edgehog-device-runtime-store-v0.13.3) - 2026-11-30
+### `edgehog-device-runtime-store` - [0.13.3](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.2...edgehog-device-runtime-store-v0.13.3) - 2026-11-30
+
+#### Other
+
+- _(v0.12.5)_ forward port the release
+
+
 ## [0.12.5](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.12.4...v0.12.5) - 2026-11-30
 
 ### Fixed
