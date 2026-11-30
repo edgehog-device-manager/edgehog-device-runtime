@@ -927,6 +927,7 @@ mod tests {
     use astarte_device_sdk::{AstarteData, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
+    use bollard::container::StartContainerResult;
     use bollard::query_parameters::CreateImageOptions;
     use edgehog_store::db;
     use edgehog_store::models::containers::file_bind::{EnvFileStatus, FileBindStatus};
@@ -1016,8 +1017,8 @@ mod tests {
             .expect_inspect_image()
             .once()
             .in_sequence(seq)
-            .with(predicate::eq(reference.to_string()))
-            .returning(|_| Err(not_found_response()));
+            .with(predicate::eq(reference.to_string()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
 
         device
             .expect_set_property()
@@ -1567,8 +1568,8 @@ mod tests {
             .expect_inspect_image()
             .once()
             .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()))
-            .returning(|_| Err(not_found_response()));
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
 
         let image_path = format!("/{}/pulled", image.id);
         device
@@ -1600,8 +1601,8 @@ mod tests {
             .expect_inspect_image()
             .once()
             .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()))
-            .returning(|_| {
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| {
                 Ok(bollard::models::ImageInspect {
                     id: Some(
                         "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"
@@ -1823,7 +1824,7 @@ mod tests {
                 predicate::eq("local-container-id".to_string()),
                 predicate::always(),
             )
-            .returning(|_, _| Ok(()));
+            .returning(|_, _| Ok(StartContainerResult::Started));
 
         let endpoint = format!("/{}/status", container.id);
         device
@@ -2121,8 +2122,8 @@ mod tests {
             .expect_inspect_image()
             .once()
             .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()))
-            .returning(|_| Err(not_found_response()));
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
 
         device
             .expect_set_property()

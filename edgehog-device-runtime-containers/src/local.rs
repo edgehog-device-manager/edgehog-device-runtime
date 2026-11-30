@@ -67,6 +67,7 @@ impl ContainerHandle {
                 | ContainerStateStatusEnum::REMOVING
                 | ContainerStateStatusEnum::EXITED
                 | ContainerStateStatusEnum::STOPPING
+                | ContainerStateStatusEnum::STOPPED
                 | ContainerStateStatusEnum::DEAD => Some(s.to_string()),
             })
             .collect();
