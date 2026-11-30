@@ -290,7 +290,8 @@ pub(crate) fn convert_container_summary(
             // FIXME: add to protos
             None
             | Some(ContainerSummaryStateEnum::EMPTY)
-            | Some(ContainerSummaryStateEnum::STOPPING) => ContainerState::Unspecified,
+            | Some(ContainerSummaryStateEnum::STOPPING)
+            | Some(ContainerSummaryStateEnum::STOPPED) => ContainerState::Unspecified,
             Some(ContainerSummaryStateEnum::CREATED) => ContainerState::Created,
             Some(ContainerSummaryStateEnum::RUNNING) => ContainerState::Running,
             Some(ContainerSummaryStateEnum::PAUSED) => ContainerState::Paused,
@@ -349,7 +350,8 @@ pub(crate) fn convert_container(
         state: match container.state.and_then(|state| state.status) {
             None
             | Some(ContainerStateStatusEnum::EMPTY)
-            | Some(ContainerStateStatusEnum::STOPPING) => ContainerState::Unspecified,
+            | Some(ContainerStateStatusEnum::STOPPING)
+            | Some(ContainerStateStatusEnum::STOPPED) => ContainerState::Unspecified,
             Some(ContainerStateStatusEnum::CREATED) => ContainerState::Created,
             Some(ContainerStateStatusEnum::RUNNING) => ContainerState::Running,
             Some(ContainerStateStatusEnum::PAUSED) => ContainerState::Paused,

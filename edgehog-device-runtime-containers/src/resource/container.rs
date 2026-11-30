@@ -127,6 +127,7 @@ impl ContainerResource {
             }
             ContainerStateStatusEnum::REMOVING => (PropertyStatus::Received, false),
             ContainerStateStatusEnum::STOPPING
+            | ContainerStateStatusEnum::STOPPED
             | ContainerStateStatusEnum::EXITED
             | ContainerStateStatusEnum::DEAD => (PropertyStatus::Stopped, true),
             ContainerStateStatusEnum::PAUSED | ContainerStateStatusEnum::EMPTY => {
