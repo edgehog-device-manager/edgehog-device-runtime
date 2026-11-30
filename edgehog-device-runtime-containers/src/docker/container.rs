@@ -226,7 +226,11 @@ impl ContainerId {
             .await;
 
         match res {
-            Ok(()) => Ok(Some(())),
+            Ok(start) => {
+                debug!(?start, "container started");
+
+                Ok(Some(()))
+            }
             Err(BollardError::DockerResponseServerError {
                 status_code: 404,
                 message,
@@ -251,7 +255,11 @@ impl ContainerId {
             .await;
 
         match res {
-            Ok(()) => Ok(Some(())),
+            Ok(stop) => {
+                debug!(?stop, "container stopped");
+
+                Ok(Some(()))
+            }
             Err(BollardError::DockerResponseServerError {
                 status_code: 304,
                 message,
@@ -824,10 +832,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "hello-world:latest")
+                .with(predicate::eq( "hello-world:latest"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(bollard::models::ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -884,10 +892,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "hello-world:latest")
+                .with(predicate::eq( "hello-world:latest"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(bollard::models::ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -982,10 +990,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "hello-world:latest")
+                .with(predicate::eq( "hello-world:latest"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(bollard::models::ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),

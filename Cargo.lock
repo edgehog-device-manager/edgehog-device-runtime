@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "cellular-modems-service"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "color-eyre",
  "eyre",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "e2e-test-containers"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "astarte-device-sdk",
  "clap",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "e2e-test-forwarder"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "clap",
  "edgehog-device-runtime-forwarder",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-sdk-mock",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-containers"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-sdk-mock",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-forwarder"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "astarte-device-sdk",
  "backoff",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-service"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-store"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "deadpool",
  "diesel",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-tls"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "cfg-if",
  "rustls",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "edgehogctl"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "aws-lc-rs",
  "bytes",

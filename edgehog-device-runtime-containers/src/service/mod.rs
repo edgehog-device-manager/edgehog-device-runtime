@@ -980,8 +980,8 @@ mod tests {
             .expect_inspect_image()
             .once()
             .in_sequence(seq)
-            .with(predicate::eq(reference.to_string()))
-            .returning(|_| Err(not_found_response()));
+            .with(predicate::eq(reference.to_string()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
 
         device
             .expect_set_property()
@@ -1417,10 +1417,10 @@ mod tests {
             let mut seq = mockall::Sequence::new();
 
             mock.expect_inspect_image()
-                .withf(move |name| name == reference)
+                .with(predicate::eq(reference), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| Err(not_found_response()));
+                .returning(|_, _| Err(not_found_response()));
 
             let container_name = container_id.to_string();
             mock.expect_inspect_container()
@@ -1430,10 +1430,10 @@ mod tests {
                 .returning(|_, _| Err(docker::tests::not_found_response()));
 
             mock.expect_inspect_image()
-                .withf(move |name| name == reference)
+                .with(predicate::eq(reference), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| Err(not_found_response()));
+                .returning(|_, _| Err(not_found_response()));
 
             mock.expect_create_image()
                 .with(
@@ -1449,10 +1449,10 @@ mod tests {
                 .returning(|_, _, _| futures::stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(move |name| name ==reference)
+                .with(predicate::eq(reference), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(bollard::models::ImageInspect {
                     id: Some(
                         "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -1492,7 +1492,7 @@ mod tests {
                 .withf(move |id, _| id == "container_id")
                 .once()
                 .in_sequence(&mut seq)
-                .returning(move |_, _| Ok(()));
+                .returning(move |_, _| Ok(bollard::container::StartContainerResult::Started));
 
             mock
         });
@@ -1712,10 +1712,10 @@ mod tests {
             let mut seq = mockall::Sequence::new();
 
             mock.expect_inspect_image()
-                .withf(move |name| name == reference)
+                .with(predicate::eq(reference), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| Err(not_found_response()));
+                .returning(|_, _| Err(not_found_response()));
 
             let container_name = container_id.to_string();
             mock.expect_inspect_container()
@@ -1725,10 +1725,10 @@ mod tests {
                 .returning(|_, _| Err(docker::tests::not_found_response()));
 
             mock.expect_inspect_image()
-                .withf(move |name| name == reference)
+                .with(predicate::eq(reference), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| Err(not_found_response()));
+                .returning(|_, _| Err(not_found_response()));
 
             mock
         });
