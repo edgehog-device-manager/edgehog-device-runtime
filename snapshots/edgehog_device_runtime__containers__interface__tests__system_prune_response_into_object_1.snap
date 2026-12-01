@@ -1,0 +1,46 @@
+---
+source: src/containers/interface.rs
+expression: obj
+---
+AstarteObject {
+    inner: [
+        (
+            "requestId",
+            String(
+                "not-a-uuid",
+            ),
+        ),
+        (
+            "status",
+            String(
+                "Error",
+            ),
+        ),
+        (
+            "message",
+            String(
+                "couldn't parse requestId",
+            ),
+        ),
+        (
+            "addInfo",
+            StringArray(
+                [
+                    "invalid uuid",
+                ],
+            ),
+        ),
+        (
+            "imageReclaimed",
+            LongInteger(
+                0,
+            ),
+        ),
+        (
+            "containerReclaimed",
+            LongInteger(
+                0,
+            ),
+        ),
+    ],
+}

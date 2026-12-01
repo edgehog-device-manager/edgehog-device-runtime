@@ -18,12 +18,14 @@
 
 //! Configure the Edgehog Container service.
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
-use crate::Mergiable;
+use crate::{Mergiable, Percentage};
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersConfig {
     /// Flag to enable the container service
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,9 @@ pub struct ContainersConfig {
     /// Maximum number of retries for the initialization of the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<usize>,
+    /// Configuration for periodic container housekeeping.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub housekeeping: Option<HousekeepingConfig>,
 }
 
 impl Mergiable for ContainersConfig {
@@ -42,11 +47,41 @@ impl Mergiable for ContainersConfig {
             enabled,
             required,
             max_retries,
+            housekeeping,
         } = value;
 
         self.enabled = enabled.or(self.enabled);
         self.required = required.or(self.required);
         self.max_retries = max_retries.or(self.max_retries);
+        self.housekeeping.merge(housekeeping);
+    }
+}
+
+/// Configuration for periodic container housekeeping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HousekeepingConfig {
+    /// Enables periodic automatic image pruning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Interval in seconds between disk usage checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<NonZeroU64>,
+    /// Percentage of total disk space to keep free before pruning unused images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_reserved: Option<Percentage>,
+}
+
+impl Mergiable for HousekeepingConfig {
+    fn merge(&mut self, value: Self) {
+        let Self {
+            enabled,
+            interval_secs,
+            storage_reserved,
+        } = value;
+
+        self.enabled = enabled.or(self.enabled);
+        self.interval_secs = interval_secs.or(self.interval_secs);
+        self.storage_reserved = storage_reserved.or(self.storage_reserved);
     }
 }
 
@@ -57,11 +92,20 @@ pub(crate) mod tests {
 
     use super::*;
 
+    pub(crate) fn mock_housekeeping_config() -> Option<HousekeepingConfig> {
+        Some(HousekeepingConfig {
+            enabled: Some(true),
+            interval_secs: NonZeroU64::new(1800),
+            storage_reserved: Percentage::new(25),
+        })
+    }
+
     pub(crate) fn mock_containers_config() -> Option<ContainersConfig> {
         Some(ContainersConfig {
             enabled: Some(true),
             required: Some(true),
             max_retries: Some(3),
+            housekeeping: mock_housekeeping_config(),
         })
     }
 
@@ -99,6 +143,7 @@ pub(crate) mod tests {
             enabled: Some(false),
             required: None,
             max_retries: None,
+            housekeeping: None,
         };
 
         let toml_str = toml::to_string_pretty(&exp).unwrap();
@@ -117,18 +162,86 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(3),
+            housekeeping: Some(HousekeepingConfig {
+                enabled: Some(true),
+                interval_secs: NonZeroU64::new(3600),
+                storage_reserved: None,
+            }),
         };
 
         let override_cfg = ContainersConfig {
             enabled: None,
             required: Some(false),
             max_retries: Some(5),
+            housekeeping: Some(HousekeepingConfig {
+                enabled: None,
+                interval_secs: NonZeroU64::new(900),
+                storage_reserved: Percentage::new(15),
+            }),
         };
 
         let exp = ContainersConfig {
             enabled: Some(true),
             required: Some(false),
             max_retries: Some(5),
+            housekeeping: Some(HousekeepingConfig {
+                enabled: Some(true),
+                interval_secs: NonZeroU64::new(900),
+                storage_reserved: Percentage::new(15),
+            }),
+        };
+
+        base.merge(override_cfg);
+
+        assert_eq!(base, exp);
+    }
+
+    #[test]
+    fn housekeeping_config_roundtrip() {
+        let exp = mock_housekeeping_config().unwrap();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: HousekeepingConfig = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn housekeeping_config_empty_roundtrip() {
+        let exp = HousekeepingConfig::default();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: HousekeepingConfig = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn housekeeping_config_merge() {
+        let mut base = HousekeepingConfig {
+            enabled: Some(true),
+            interval_secs: None,
+            storage_reserved: Percentage::new(20),
+        };
+
+        let override_cfg = HousekeepingConfig {
+            enabled: None,
+            interval_secs: NonZeroU64::new(1200),
+            storage_reserved: Percentage::new(30),
+        };
+
+        let exp = HousekeepingConfig {
+            enabled: Some(true),
+            interval_secs: NonZeroU64::new(1200),
+            storage_reserved: Percentage::new(30),
         };
 
         base.merge(override_cfg);
