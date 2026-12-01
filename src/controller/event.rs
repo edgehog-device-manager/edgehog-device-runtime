@@ -31,7 +31,7 @@ pub enum RuntimeEvent {
     #[cfg(feature = "file-transfer")]
     FileTransfer(Box<crate::file_transfer::interface::request::FileTransferRequest>),
     #[cfg(feature = "file-transfer")]
-    Storage(crate::storage::interface::DeleteFile),
+    Storage(crate::storage::interface::StorageRequest),
     #[cfg(all(feature = "zbus", target_os = "linux"))]
     Ota(crate::ota::event::OtaRequest),
     #[cfg(all(feature = "zbus", target_os = "linux"))]
@@ -98,7 +98,8 @@ impl FromEvent for RuntimeEvent {
             }
             #[cfg(feature = "file-transfer")]
             interface if interface.starts_with("io.edgehog.devicemanager.storage") => {
-                crate::storage::interface::DeleteFile::from_event(event).map(RuntimeEvent::Storage)
+                crate::storage::interface::StorageRequest::from_event(event)
+                    .map(RuntimeEvent::Storage)
             }
             #[cfg(all(feature = "zbus", target_os = "linux"))]
             "io.edgehog.devicemanager.LedBehavior" => {
