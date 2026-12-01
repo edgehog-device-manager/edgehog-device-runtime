@@ -102,6 +102,24 @@ impl Queue {
     }
 
     #[instrument(skip_all)]
+    pub async fn contains_unscheduled(&self, job_type: JobType) -> eyre::Result<bool> {
+        self.db
+            .for_read(move |read| {
+                let exists: bool = select(exists(
+                    job_queue::table
+                        .filter(job_queue::job_type.eq(job_type))
+                        .filter(job_queue::schedule_at.is_null())
+                        .filter(job_queue::status.eq(JobStatus::Pending)),
+                ))
+                .get_result(read)?;
+
+                Ok(exists)
+            })
+            .await
+            .wrap_err("couldn't check for unscheduled pending jobs")
+    }
+
+    #[instrument(skip_all)]
     pub async fn insert<J>(&self, job: J) -> eyre::Result<()>
     where
         J: TryInto<Job, Error = eyre::Report>,
@@ -191,6 +209,32 @@ impl Queue {
                 let optional = Job::query()
                     .filter(job_queue::job_type.eq(job_type))
                     .filter(job_queue::tag.eq(tag))
+                    .filter(job_queue::status.eq(JobStatus::Pending))
+                    .order_by(job_queue::created_at.asc())
+                    .first(write)
+                    .optional()?;
+
+                let Some(mut job) = optional else {
+                    return Ok(None);
+                };
+
+                Self::in_progress(write, &mut job)?;
+
+                Ok(Some(job))
+            })
+            .await?;
+
+        Ok(job)
+    }
+
+    #[instrument(skip(self))]
+    pub async fn next_unscheduled_job(&self, job_type: JobType) -> eyre::Result<Option<Job>> {
+        let job = self
+            .db
+            .for_write(move |write| {
+                let optional = Job::query()
+                    .filter(job_queue::job_type.eq(job_type))
+                    .filter(job_queue::schedule_at.is_null())
                     .filter(job_queue::status.eq(JobStatus::Pending))
                     .order_by(job_queue::created_at.asc())
                     .first(write)
@@ -311,6 +355,33 @@ impl Queue {
             })
             .await
             .wrap_err("couldn't delete job")
+    }
+
+    #[instrument(skip_all)]
+    pub async fn update_data(
+        &self,
+        id: &Uuid,
+        job_type: JobType,
+        tag: i32,
+        data: Vec<u8>,
+    ) -> eyre::Result<()> {
+        let id = SqlUuid::new(*id);
+
+        self.db
+            .for_write(move |write| {
+                let updated_rows = update(job_queue::table)
+                    .filter(job_queue::id.eq(id))
+                    .filter(job_queue::job_type.eq(job_type))
+                    .filter(job_queue::tag.eq(tag))
+                    .set(job_queue::data.eq(data))
+                    .execute(write)?;
+
+                debug!(updated_rows, "job data updated");
+
+                HandleError::check_modified(updated_rows, 1)
+            })
+            .await
+            .wrap_err("couldn't update job data")
     }
 
     #[instrument(skip_all)]
@@ -614,5 +685,105 @@ pub(crate) mod tests {
         exp.status = JobStatus::InProgress;
 
         assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn unscheduled_jobs_fifo_and_update_data() {
+        let (queue, _dir) = queue("unscheduled_jobs").await;
+
+        let scheduled = Job {
+            id: SqlUuid::new(Uuid::new_v4()),
+            job_type: JobType::FileStorage,
+            status: JobStatus::Pending,
+            version: 0,
+            tag: 0,
+            data: vec![0],
+            schedule_at: Some(999_999_999),
+        };
+        queue.insert_job(scheduled).await.unwrap();
+
+        assert!(
+            !queue
+                .contains_unscheduled(JobType::FileStorage)
+                .await
+                .unwrap()
+        );
+        assert!(
+            queue
+                .next_unscheduled_job(JobType::FileStorage)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let first = Job {
+            id: SqlUuid::new(Uuid::new_v4()),
+            job_type: JobType::FileStorage,
+            status: JobStatus::Pending,
+            version: 0,
+            tag: 1,
+            data: vec![1],
+            schedule_at: None,
+        };
+        let second = Job {
+            id: SqlUuid::new(Uuid::new_v4()),
+            job_type: JobType::FileStorage,
+            status: JobStatus::Pending,
+            version: 0,
+            tag: 2,
+            data: vec![2],
+            schedule_at: None,
+        };
+
+        queue.insert_job(first.clone()).await.unwrap();
+        queue.insert_job(second.clone()).await.unwrap();
+
+        assert!(
+            queue
+                .contains_unscheduled(JobType::FileStorage)
+                .await
+                .unwrap()
+        );
+
+        let got_first = queue
+            .next_unscheduled_job(JobType::FileStorage)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got_first.id, first.id);
+        assert_eq!(got_first.status, JobStatus::InProgress);
+
+        queue
+            .update_data(&got_first.id, JobType::FileStorage, got_first.tag, vec![99])
+            .await
+            .unwrap();
+
+        let updated = queue
+            .fetch_job(&got_first.id, JobType::FileStorage, got_first.tag)
+            .await
+            .unwrap();
+        assert_eq!(updated.data, vec![99]);
+
+        let got_second = queue
+            .next_unscheduled_job(JobType::FileStorage)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got_second.id, second.id);
+        assert_eq!(got_second.status, JobStatus::InProgress);
+
+        assert!(
+            !queue
+                .contains_unscheduled(JobType::FileStorage)
+                .await
+                .unwrap()
+        );
+        assert!(
+            queue
+                .next_unscheduled_job(JobType::FileStorage)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
