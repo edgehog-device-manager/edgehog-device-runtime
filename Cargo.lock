@@ -555,11 +555,11 @@ dependencies = [
 
 [[package]]
 name = "bollard"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbe8358268799ebb3e4df23cb9d47f4c72bbc4f5247e2fa6a1bf7b6c0baea220"
+checksum = "15e55379e4474f36e3dae9b8521923f1ccdb14c54c473d373d8232bff36b4e55"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bollard-stubs",
  "bytes",
  "chrono",
@@ -573,6 +573,7 @@ dependencies = [
  "hyper-util",
  "hyperlocal",
  "log",
+ "percent-encoding",
  "pin-project-lite",
  "serde",
  "serde_derive",
@@ -583,14 +584,13 @@ dependencies = [
  "tokio-util",
  "tower-service",
  "url",
- "winapi",
 ]
 
 [[package]]
 name = "bollard-stubs"
-version = "1.53.1-rc.29.3.1"
+version = "1.57.0-rc.29.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce412eb6f7096743011dc3cb5c674caeb24ced61d8c498fe07cf7998a4fea889"
+checksum = "4edd6528266409ad65492caf727ef923b58159296bbae0d95907a978d418b102"
 dependencies = [
  "chrono",
  "serde",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "cellular-modems-service"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "color-eyre",
  "eyre",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "e2e-test-forwarder"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "clap",
  "edgehog-device-runtime-forwarder",
@@ -1262,14 +1262,14 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-forwarder-proto"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "edgehog-device-runtime"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-sdk-mock",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-containers"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-sdk-mock",
@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-forwarder"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-tls",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-proto"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "chrono",
  "prost",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-service"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-store"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "deadpool",
  "diesel",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "edgehogctl"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "astarte-device-tls",
  "aws-lc-rs",

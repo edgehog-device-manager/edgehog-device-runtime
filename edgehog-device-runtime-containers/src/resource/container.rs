@@ -141,9 +141,9 @@ impl ContainerResource {
             }
             ContainerStateStatusEnum::REMOVING => (PropertyStatus::Deleting, false),
             ContainerStateStatusEnum::STOPPING => (PropertyStatus::Stopping, true),
-            ContainerStateStatusEnum::EXITED | ContainerStateStatusEnum::DEAD => {
-                (PropertyStatus::Stopped, true)
-            }
+            ContainerStateStatusEnum::STOPPED
+            | ContainerStateStatusEnum::EXITED
+            | ContainerStateStatusEnum::DEAD => (PropertyStatus::Stopped, true),
             ContainerStateStatusEnum::PAUSED | ContainerStateStatusEnum::EMPTY => {
                 debug!(%container_state, "weird state");
 
