@@ -1,12 +1,12 @@
 // This file is part of Edgehog.
 //
-// Copyright 2023-2024 SECO Mind Srl
+// Copyright 2023, 2024, 2026 SECO Mind Srl
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//    http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -23,6 +23,7 @@ use std::marker::Send;
 use std::pin::Pin;
 
 use bollard::auth::DockerCredentials;
+use bollard::container::{StartContainerResult, StopContainerResult};
 use bollard::errors::Error;
 use bollard::models::NetworkInspect;
 use bollard::models::{
@@ -32,9 +33,10 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
-    InspectNetworkOptions, ListContainersOptions, ListImagesOptions, ListNetworksOptions,
-    ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
-    StartContainerOptions, StatsOptions, StopContainerOptions, WaitContainerOptions,
+    InspectImageOptions, InspectNetworkOptions, ListContainersOptions, ListImagesOptions,
+    ListNetworksOptions, ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions,
+    RemoveVolumeOptions, StartContainerOptions, StatsOptions, StopContainerOptions,
+    WaitContainerOptions,
 };
 use bollard::service::{ContainerSummary, ImageDeleteResponseItem};
 use futures::Stream;
@@ -60,7 +62,7 @@ pub trait DockerTrait: Sized {
         &self,
         container_name: &str,
         options: Option<StartContainerOptions>,
-    ) -> Result<(), Error>;
+    ) -> Result<StartContainerResult, Error>;
     async fn create_container(
         &self,
         options: Option<CreateContainerOptions>,
@@ -85,7 +87,7 @@ pub trait DockerTrait: Sized {
         &self,
         container_name: &str,
         options: Option<StopContainerOptions>,
-    ) -> Result<(), Error>;
+    ) -> Result<StopContainerResult, Error>;
     async fn remove_image(
         &self,
         image_name: &str,
@@ -94,7 +96,11 @@ pub trait DockerTrait: Sized {
     ) -> Result<Vec<ImageDeleteResponseItem>, Error>;
     fn events(&self, options: Option<EventsOptions>) -> DockerStream<EventMessage>;
     async fn ping(&self) -> Result<String, Error>;
-    async fn inspect_image(&self, image_name: &str) -> Result<ImageInspect, Error>;
+    async fn inspect_image(
+        &self,
+        image_name: &str,
+        options: Option<InspectImageOptions>,
+    ) -> Result<ImageInspect, Error>;
     fn wait_container(
         &self,
         container_name: &str,
@@ -153,7 +159,7 @@ mock! {
             &self,
             container_name: &str,
             options: Option<StartContainerOptions>,
-        ) -> Result<(), Error>;
+        ) -> Result<StartContainerResult, Error>;
         async fn create_container(
             &self,
             options: Option<CreateContainerOptions>,
@@ -178,7 +184,7 @@ mock! {
             &self,
             container_name: &str,
             options: Option<StopContainerOptions>,
-        ) -> Result<(), Error>;
+        ) -> Result<StopContainerResult, Error>;
         async fn remove_image(
             &self,
             image_name: &str,
@@ -187,7 +193,11 @@ mock! {
         ) -> Result<Vec<ImageDeleteResponseItem>, Error>;
         fn events(&self, options: Option<EventsOptions>) -> DockerStream<EventMessage>;
         async fn ping(&self) -> Result<String, Error>;
-        async fn inspect_image(&self, image_name: &str) -> Result<ImageInspect, Error>;
+        async fn inspect_image(
+            &self,
+            image_name: &str,
+            options: Option<InspectImageOptions>,
+        ) -> Result<ImageInspect, Error>;
         fn wait_container(
             &self,
             container_name: &str,

@@ -29,7 +29,7 @@ use bollard::{
     auth::DockerCredentials,
     errors::Error as BollardError,
     models::{ImageDeleteResponseItem, ImageInspect},
-    query_parameters::{CreateImageOptions, RemoveImageOptions},
+    query_parameters::{CreateImageOptions, InspectImageOptions, RemoveImageOptions},
 };
 use futures::{TryStreamExt, future};
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -137,7 +137,8 @@ impl ImageId {
         client: &Client,
         name: &str,
     ) -> Result<Option<ImageInspect>, ImageError> {
-        let res = client.inspect_image(name).await;
+        let opt: Option<InspectImageOptions> = None;
+        let res = client.inspect_image(name, opt).await;
 
         trace!("received response {res:?}");
 
@@ -376,10 +377,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "hello-world:latest")
+                .with(predicate::eq( "hello-world:latest"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(bollard::models::ImageInspect {
                     id: Some(
                         "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -418,10 +419,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "hello-world:latest")
+                .with(predicate::eq( "hello-world:latest"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -431,10 +432,10 @@ mod tests {
                 });
 
             mock.expect_inspect_image()
-                .withf(|name| name == "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a")
+                .with(predicate::eq(  "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
@@ -469,10 +470,10 @@ mod tests {
             let mut seq = mockall::Sequence::new();
 
             mock.expect_inspect_image()
-                .with(predicate::eq(name.to_string()))
+                .with(predicate::eq(name.to_string()), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| Err(crate::tests::not_found_response()));
+                .returning(|_, _| Err(crate::tests::not_found_response()));
 
             mock
         });
@@ -507,10 +508,10 @@ mod tests {
                 .returning(|_, _, _| stream::empty().boxed());
 
             mock.expect_inspect_image()
-                .withf(|name| name == "alpine:edge")
+                .with(predicate::eq("alpine:edge"), predicate::always())
                 .once()
                 .in_sequence(&mut seq)
-                .returning(|_| {
+                .returning(|_,_| {
                     Ok(ImageInspect {
                         id: Some(
                             "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a".to_string(),
