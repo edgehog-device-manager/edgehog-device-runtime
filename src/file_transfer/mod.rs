@@ -210,6 +210,7 @@ impl<F, S, C> FileTransfer<F, S, C> {
     pub(crate) async fn run(
         mut self,
         notify: Arc<Notify>,
+        storage_ready: tokio::sync::oneshot::Receiver<()>,
         cancel: CancellationToken,
     ) -> eyre::Result<()>
     where
@@ -218,6 +219,10 @@ impl<F, S, C> FileTransfer<F, S, C> {
         C: Client + PropAccess + Send + Sync + 'static,
     {
         self.storage.init(&self.queue).await?;
+
+        if cancel.run_until_cancelled(storage_ready).await.is_none() {
+            return Ok(());
+        }
 
         self.sync_stored_files(&cancel).await?;
 

@@ -58,7 +58,7 @@ pub struct Runtime<T> {
     file_transfer:
         Option<mpsc::Sender<crate::file_transfer::interface::request::FileTransferRequest>>,
     #[cfg(feature = "file-transfer")]
-    storage_manager: Option<mpsc::Sender<crate::storage::interface::DeleteFile>>,
+    storage_manager: Option<mpsc::Sender<crate::storage::interface::StorageRequest>>,
     #[cfg(feature = "containers")]
     containers_tx: Option<mpsc::Sender<Box<edgehog_containers::requests::ContainerRequest>>>,
     #[cfg(feature = "forwarder")]
@@ -152,6 +152,7 @@ impl<C> Runtime<C> {
         #[cfg(feature = "file-transfer")]
         let (storage_manager, file_transfer) = {
             let notify_cleanup = std::sync::Arc::new(tokio::sync::Notify::new());
+            let (storage_ready_tx, storage_ready_rx) = tokio::sync::oneshot::channel();
 
             let storage_manager = Self::storage_manager(
                 client.clone(),
@@ -159,6 +160,7 @@ impl<C> Runtime<C> {
                 tasks,
                 jobs.clone(),
                 std::sync::Arc::clone(&notify_cleanup),
+                storage_ready_tx,
                 cancel.child_token(),
             )
             .wrap_err("couldn't initialize storage manager")?;
@@ -168,6 +170,7 @@ impl<C> Runtime<C> {
                 tasks,
                 jobs,
                 notify_cleanup,
+                storage_ready_rx,
                 cancel.child_token(),
             )
             .wrap_err("could't initialize file transfer")?;
@@ -214,8 +217,9 @@ impl<C> Runtime<C> {
         tasks: &mut JoinSet<eyre::Result<()>>,
         jobs: crate::jobs::Queue,
         notify_cleanup: std::sync::Arc<tokio::sync::Notify>,
+        storage_ready: tokio::sync::oneshot::Sender<()>,
         cancel: CancellationToken,
-    ) -> eyre::Result<Option<mpsc::Sender<crate::storage::interface::DeleteFile>>>
+    ) -> eyre::Result<Option<mpsc::Sender<crate::storage::interface::StorageRequest>>>
     where
         C: Client + PropAccess + Send + Sync + 'static,
     {
@@ -236,7 +240,7 @@ impl<C> Runtime<C> {
                 std::sync::Arc::clone(&notify_cleanup),
                 device.clone(),
             )
-            .run(cancel.clone()),
+            .run(storage_ready, cancel.clone()),
         );
         tasks.spawn(
             crate::storage::Receiver::new(jobs, notify_cleanup, device).run(storage_rx, cancel),
@@ -252,6 +256,7 @@ impl<C> Runtime<C> {
         tasks: &mut JoinSet<eyre::Result<()>>,
         jobs: crate::jobs::Queue,
         notify_cleanup: std::sync::Arc<tokio::sync::Notify>,
+        storage_ready: tokio::sync::oneshot::Receiver<()>,
         cancel: CancellationToken,
     ) -> eyre::Result<
         Option<mpsc::Sender<crate::file_transfer::interface::request::FileTransferRequest>>,
@@ -287,7 +292,7 @@ impl<C> Runtime<C> {
                 progress_tx,
                 notify_cleanup,
             )?
-            .run(Arc::clone(&job_notify), cancel.clone()),
+            .run(Arc::clone(&job_notify), storage_ready, cancel.clone()),
         );
         tasks
             .spawn(file_transfer::Receiver::new(jobs, job_notify, device).run(transfer_rx, cancel));

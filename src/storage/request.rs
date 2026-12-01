@@ -25,8 +25,7 @@ use edgehog_store::conversions::SqlUuid;
 use edgehog_store::models::job::Job;
 use edgehog_store::models::job::job_type::JobType;
 use edgehog_store::models::job::status::JobStatus;
-use eyre::Context;
-use eyre::OptionExt;
+use eyre::{Context, OptionExt, eyre};
 use uuid::Uuid;
 
 use crate::jobs::derive;
@@ -126,6 +125,136 @@ pub(crate) struct FileStorageId {
     pub(crate) ty: ActionType,
 }
 
+/// File move request.
+#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+pub(crate) struct Move {
+    #[cbor(skip)]
+    pub(crate) id: Uuid,
+    #[cbor(n(0), with = "derive::uuid")]
+    pub(crate) source: Uuid,
+    #[cbor(n(1), with = "derive::uuid")]
+    pub(crate) destination: Uuid,
+    #[n(2)]
+    pub(crate) force: bool,
+}
+
+impl Move {
+    const SERIALIZED_VERSION: i32 = 0;
+
+    pub(crate) fn id(&self) -> FileStorageId {
+        FileStorageId {
+            id: self.id,
+            ty: ActionType::Move,
+        }
+    }
+
+    pub(crate) fn encode_data(&self) -> eyre::Result<Vec<u8>> {
+        minicbor::to_vec(self).wrap_err("couldn't encode move request")
+    }
+}
+
+impl TryFrom<&interface::MoveFile> for Move {
+    type Error = eyre::Report;
+
+    fn try_from(value: &interface::MoveFile) -> Result<Self, Self::Error> {
+        let interface::MoveFile {
+            id,
+            source,
+            destination,
+            force,
+        } = value;
+
+        let id = Uuid::parse_str(id).wrap_err("could not parse id")?;
+        let source = Uuid::parse_str(source).wrap_err("could not parse source")?;
+        let destination = Uuid::parse_str(destination).wrap_err("could not parse destination")?;
+
+        eyre::ensure!(
+            source != destination,
+            "source and destination file IDs must be different"
+        );
+
+        Ok(Self {
+            id,
+            source,
+            destination,
+            force: force.unwrap_or(false),
+        })
+    }
+}
+
+impl<'a> TryFrom<&'a Job> for Move {
+    type Error = eyre::Report;
+
+    fn try_from(value: &'a Job) -> Result<Self, Self::Error> {
+        let Job {
+            id,
+            job_type,
+            status,
+            version,
+            tag,
+            schedule_at,
+            data,
+        } = value;
+
+        debug_assert_eq!(*job_type, JobType::FileStorage);
+        debug_assert_eq!(*status, JobStatus::InProgress);
+        debug_assert_eq!(*tag, i32::from(StorageJobTag::Move));
+        debug_assert_eq!(*version, Self::SERIALIZED_VERSION);
+        debug_assert_eq!(*schedule_at, None);
+
+        let mut this: Self = minicbor::decode(data).wrap_err("couldn't decode move request")?;
+
+        this.id = **id;
+
+        Ok(this)
+    }
+}
+
+impl TryFrom<Move> for Job {
+    type Error = eyre::Report;
+
+    fn try_from(value: Move) -> Result<Self, Self::Error> {
+        let data = value.encode_data()?;
+
+        Ok(Job {
+            id: SqlUuid::new(value.id),
+            job_type: JobType::FileStorage,
+            status: JobStatus::default(),
+            version: Move::SERIALIZED_VERSION,
+            tag: StorageJobTag::Move.into(),
+            data,
+            schedule_at: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum StorageJob {
+    Delete(Delete),
+    Move(Move),
+}
+
+impl StorageJob {
+    pub(crate) fn id(&self) -> FileStorageId {
+        match self {
+            StorageJob::Delete(delete) => delete.id(),
+            StorageJob::Move(mv) => mv.id(),
+        }
+    }
+}
+
+impl<'a> TryFrom<&'a Job> for StorageJob {
+    type Error = eyre::Report;
+
+    fn try_from(value: &'a Job) -> Result<Self, Self::Error> {
+        match StorageJobTag::try_from(value.tag)? {
+            StorageJobTag::CleanUp => Err(eyre!("cleanup job shouldn't be handled here")),
+            StorageJobTag::Delete => Delete::try_from(value).map(StorageJob::Delete),
+            StorageJobTag::Move => Move::try_from(value).map(StorageJob::Move),
+        }
+    }
+}
+
 /// File cleanup job.
 #[derive(Debug, minicbor::Encode, minicbor::Decode)]
 pub(crate) struct CleanUp<'a> {
@@ -184,5 +313,49 @@ impl<'a> TryFrom<CleanUp<'a>> for Job {
             schedule_at: Some(value.schedule_at),
             data,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn move_try_from_event() {
+        let req = interface::MoveFile {
+            id: Uuid::from_u128(0).to_string(),
+            source: Uuid::from_u128(1).to_string(),
+            destination: Uuid::from_u128(2).to_string(),
+            force: None,
+        };
+
+        let mv = Move::try_from(&req).unwrap();
+        assert_eq!(
+            mv,
+            Move {
+                id: Uuid::from_u128(0),
+                source: Uuid::from_u128(1),
+                destination: Uuid::from_u128(2),
+                force: false,
+            }
+        );
+
+        let same_ids = interface::MoveFile {
+            id: Uuid::from_u128(0).to_string(),
+            source: Uuid::from_u128(1).to_string(),
+            destination: Uuid::from_u128(1).to_string(),
+            force: Some(true),
+        };
+        let _ = Move::try_from(&same_ids).unwrap_err();
+
+        let bad_uuid = interface::MoveFile {
+            id: "not-a-uuid".to_string(),
+            source: Uuid::from_u128(1).to_string(),
+            destination: Uuid::from_u128(2).to_string(),
+            force: Some(false),
+        };
+        let _ = Move::try_from(&bad_uuid).unwrap_err();
     }
 }

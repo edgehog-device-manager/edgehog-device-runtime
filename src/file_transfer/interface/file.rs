@@ -18,13 +18,16 @@
 
 //! Astarte properties sent to list the local stored files.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use astarte_device_sdk::prelude::PropAccess;
 use eyre::{Context, OptionExt};
 use tracing::{error, instrument, trace};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredFile {
     id: String,
     path: PathBuf,
@@ -42,6 +45,18 @@ impl StoredFile {
             path,
             size: super::to_i64(size),
         }
+    }
+
+    pub(crate) fn from_parts(id: String, path: PathBuf, size: i64) -> Self {
+        Self { id, path, size }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn size(&self) -> i64 {
+        self.size
     }
 
     fn path_endpoint(id: &str) -> String {
@@ -71,6 +86,32 @@ impl StoredFile {
         let path = String::try_from(stored).wrap_err("unexpected data type")?;
 
         Ok(PathBuf::from(path))
+    }
+
+    pub(crate) async fn fetch_size<C>(device: &C, id: &str) -> eyre::Result<i64>
+    where
+        C: PropAccess,
+    {
+        let stored = device
+            .property(Self::INTERFACE, &Self::size_endpoint(id))
+            .await?
+            .ok_or_eyre("no size property found")?;
+
+        i64::try_from(stored).wrap_err("unexpected data type")
+    }
+
+    pub(crate) async fn fetch<C>(device: &C, id: &str) -> eyre::Result<Self>
+    where
+        C: PropAccess,
+    {
+        let path = Self::fetch_path(device, id).await?;
+        let size = Self::fetch_size(device, id).await?;
+
+        Ok(Self {
+            id: id.to_string(),
+            path,
+            size,
+        })
     }
 
     pub(crate) async fn fetch_paths<C>(device: &C) -> eyre::Result<HashSet<String>>
@@ -134,6 +175,26 @@ impl StoredFile {
         {
             error!(%error, "can't send unset to astarte");
         }
+    }
+
+    pub(crate) async fn try_unset<C, S>(id: S, device: &mut C) -> eyre::Result<()>
+    where
+        S: std::fmt::Display,
+        C: astarte_device_sdk::Client + Send + Sync + 'static,
+    {
+        let id = id.to_string();
+
+        device
+            .unset_property(Self::INTERFACE, &Self::path_endpoint(&id))
+            .await
+            .wrap_err("couldn't unset pathOnDevice property")?;
+
+        device
+            .unset_property(Self::INTERFACE, &Self::size_endpoint(&id))
+            .await
+            .wrap_err("couldn't unset sizeBytes property")?;
+
+        Ok(())
     }
 }
 
@@ -207,6 +268,83 @@ mod tests {
             .returning(|_, _| Ok(()));
 
         StoredFile::unset(uuid, &mut device).await;
+    }
+
+    #[tokio::test]
+    async fn test_fetch_stored_file() {
+        let uuid = Uuid::new_v4();
+        let path = PathBuf::from(format!("/store/{uuid}/file.txt"));
+        let path_str = path.to_string_lossy().to_string();
+        let size = 123i64;
+
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        device
+            .expect_property()
+            .with(
+                eq(<StoredFile>::INTERFACE),
+                eq(format!("/{}{}", uuid, <StoredFile>::PATH_ENDPOINT)),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(path_str.clone()))));
+
+        device
+            .expect_property()
+            .with(
+                eq(<StoredFile>::INTERFACE),
+                eq(format!("/{}{}", uuid, <StoredFile>::SIZE_ENDPOINT)),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::LongInteger(size))));
+
+        let fetched = StoredFile::fetch(&device, &uuid.to_string()).await.unwrap();
+
+        assert_eq!(
+            fetched,
+            StoredFile::from_parts(uuid.to_string(), path, size)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fetch_missing_property() {
+        let uuid = Uuid::new_v4();
+
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        device
+            .expect_property()
+            .with(
+                eq(<StoredFile>::INTERFACE),
+                eq(format!("/{}{}", uuid, <StoredFile>::PATH_ENDPOINT)),
+            )
+            .returning(|_, _| Ok(None));
+
+        let _ = StoredFile::fetch(&device, &uuid.to_string())
+            .await
+            .unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn test_try_unset() {
+        let uuid = Uuid::new_v4();
+
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        device
+            .expect_unset_property()
+            .with(
+                eq(<StoredFile>::INTERFACE),
+                eq(format!("/{}{}", uuid, <StoredFile>::PATH_ENDPOINT)),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .with(
+                eq(<StoredFile>::INTERFACE),
+                eq(format!("/{}{}", uuid, <StoredFile>::SIZE_ENDPOINT)),
+            )
+            .returning(|_, _| Ok(()));
+
+        StoredFile::try_unset(uuid, &mut device).await.unwrap();
     }
 
     #[test]
