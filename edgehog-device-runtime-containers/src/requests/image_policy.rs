@@ -142,6 +142,12 @@ impl FromStr for PolicyRequirement {
 pub(crate) mod tests {
     use astarte_device_sdk::AstarteData;
     use astarte_device_sdk::astarte_interfaces::schema::Ownership;
+    use astarte_device_sdk::pairing::api::PairingApi;
+    use astarte_device_sdk::store::SqliteStore;
+    use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk_mock::MockDeviceClient;
+    use astarte_device_sdk_mock::mockall::Sequence;
+    use mockall::predicate;
     use pretty_assertions::assert_eq;
     use rstest::rstest;
 
@@ -157,6 +163,38 @@ pub(crate) mod tests {
             path: path.to_string(),
             data: Value::Property(value.map(|v| AstarteData::String(v.to_string()))),
         }
+    }
+
+    pub(crate) fn stored_image_policy_prop(
+        registry_id: &Sha256Digest,
+        field: &str,
+        value: &str,
+    ) -> StoredProp {
+        StoredProp {
+            interface: ImagePolicy::INTERFACE.to_string(),
+            path: format!("/policy/{registry_id}/{field}"),
+            value: AstarteData::String(value.to_string()),
+            interface_major: 0,
+            ownership: Ownership::Server,
+        }
+    }
+
+    pub(crate) fn expect_stored_image_policies(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        entries: &[(Sha256Digest, &str, &str)],
+    ) {
+        let props: Vec<StoredProp> = entries
+            .iter()
+            .map(|(id, field, val)| stored_image_policy_prop(id, field, val))
+            .collect();
+
+        client
+            .expect_interface_props()
+            .once()
+            .in_sequence(seq)
+            .with(predicate::eq(ImagePolicy::INTERFACE))
+            .returning(move |_| Ok(props.clone()));
     }
 
     #[rstest]
@@ -237,13 +275,7 @@ pub(crate) mod tests {
     #[test]
     fn should_convert_from_stored_prop() {
         let registry_id = registry_id_for("docker.io");
-        let stored = StoredProp {
-            interface: ImagePolicy::INTERFACE.to_string(),
-            path: format!("/policy/{registry_id}/type"),
-            value: AstarteData::String("Reject".to_string()),
-            interface_major: 0,
-            ownership: Ownership::Server,
-        };
+        let stored = stored_image_policy_prop(&registry_id, "type", "Reject");
 
         let policy = ImagePolicy::from_stored(stored).unwrap();
 

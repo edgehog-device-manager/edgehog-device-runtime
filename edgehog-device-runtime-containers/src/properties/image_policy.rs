@@ -152,7 +152,7 @@ impl AvailableImagePolicy {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use astarte_device_sdk::astarte_interfaces::schema::Ownership;
     use astarte_device_sdk::pairing::api::PairingApi;
     use astarte_device_sdk::store::{SqliteStore, StoredProp};
@@ -163,7 +163,59 @@ mod tests {
     use pretty_assertions::assert_eq;
     use rstest::rstest;
 
+    use crate::properties::tests::{expect_send_field, expect_unset_field};
+
     use super::*;
+
+    pub(crate) fn expect_available_image_policy_send(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+        status: ImagePolicyStatus,
+    ) {
+        expect_send_field(
+            client,
+            seq,
+            AvailableImagePolicy::INTERFACE,
+            id,
+            "status",
+            status,
+        );
+    }
+
+    pub(crate) fn expect_available_image_policy_unset(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+    ) {
+        expect_unset_field(client, seq, AvailableImagePolicy::INTERFACE, id, "status");
+    }
+
+    pub(crate) fn expect_available_image_policy_fetch(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        props: Vec<StoredProp>,
+    ) {
+        client
+            .expect_interface_props()
+            .once()
+            .in_sequence(seq)
+            .with(predicate::eq(AvailableImagePolicy::INTERFACE))
+            .returning(move |_| Ok(props.clone()));
+    }
+
+    pub(crate) fn stored_available_image_policy_prop(
+        id: impl std::fmt::Display,
+        status: ImagePolicyStatus,
+    ) -> StoredProp {
+        StoredProp {
+            interface: AvailableImagePolicy::INTERFACE.to_string(),
+            path: format!("/{id}/status"),
+            value: AstarteData::from(status),
+            interface_major: 0,
+            ownership: Ownership::Device,
+        }
+    }
 
     #[rstest]
     #[case(ImagePolicyStatus::Present, "Present")]
@@ -187,50 +239,16 @@ mod tests {
         let id = Sha256Digest::hash(b"docker.io");
         let prop = AvailableImagePolicy::new(id);
 
-        client
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq(AvailableImagePolicy::INTERFACE),
-                predicate::eq(format!("/{id}/status")),
-                predicate::eq(AstarteData::from("Present")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        client
-            .expect_unset_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq(AvailableImagePolicy::INTERFACE),
-                predicate::eq(format!("/{id}/status")),
-            )
-            .returning(|_, _| Ok(()));
-
-        client
-            .expect_interface_props()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(AvailableImagePolicy::INTERFACE))
-            .returning(move |_| {
-                Ok(vec![
-                    StoredProp {
-                        interface: AvailableImagePolicy::INTERFACE.to_string(),
-                        path: format!("/{id}/status"),
-                        value: AstarteData::String("Present".to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Device,
-                    },
-                    StoredProp {
-                        interface: AvailableImagePolicy::INTERFACE.to_string(),
-                        path: "/invalid-id/status".to_string(),
-                        value: AstarteData::String("Error".to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Device,
-                    },
-                ])
-            });
+        expect_available_image_policy_send(&mut client, &mut seq, &id, ImagePolicyStatus::Present);
+        expect_available_image_policy_unset(&mut client, &mut seq, &id);
+        expect_available_image_policy_fetch(
+            &mut client,
+            &mut seq,
+            vec![
+                stored_available_image_policy_prop(id, ImagePolicyStatus::Present),
+                stored_available_image_policy_prop("invalid-id", ImagePolicyStatus::Error),
+            ],
+        );
 
         prop.send(&mut client, ImagePolicyStatus::Present).await;
         prop.unset(&mut client).await;

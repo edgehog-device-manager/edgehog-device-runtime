@@ -582,27 +582,40 @@ impl PolicyTable {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::astarte_interfaces::schema::Ownership;
+    use astarte_device_sdk::FromEvent;
     use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::{SqliteStore, StoredProp};
+    use astarte_device_sdk::store::SqliteStore;
     use astarte_device_sdk::transport::mqtt::Mqtt;
-    use astarte_device_sdk::{AstarteData, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
     use mockall::predicate;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+    use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
     use crate::Docker;
-    use crate::properties::image::tests::{expect_available_image_send, expect_status_send};
+    use crate::events::image::ImageEventStatus;
+    use crate::events::image::tests::expect_image_event;
+    use crate::events::image_policy::tests::expect_image_policy_event;
+    use crate::properties::image::tests::{
+        expect_available_image_send, expect_status_send, expect_verified_send,
+    };
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
+    use crate::properties::image_policy::tests::{
+        expect_available_image_policy_fetch, expect_available_image_policy_send,
+        expect_available_image_policy_unset, stored_available_image_policy_prop,
+    };
     use crate::requests::ContainerRequest;
     use crate::requests::image::tests::{create_image_req, create_image_request_event};
-    use crate::requests::image_policy::tests::image_policy_event;
+    use crate::requests::image_policy::tests::{
+        expect_stored_image_policies, image_policy_event, registry_id_for,
+    };
     use crate::resource::image::ImageResource;
     use crate::resource::{Create, ResourceError};
+    use crate::service::Service;
+    use crate::service::events::{ContainerEvent, ServiceHandle};
     use crate::service::tests::{
         expect_fetch_image, expect_image, mock_service, mock_service_with_policies,
     };
@@ -623,6 +636,95 @@ mod tests {
 
     fn key_id_event(id: Sha256Digest, key_id: Option<&str>) -> ImagePolicy {
         ImagePolicy::from_event(image_policy_event(&format!("/policy/{id}/keyId"), key_id)).unwrap()
+    }
+
+    fn expect_fetch_cached_image(
+        id: Uuid,
+        inspect_target: &str,
+        inspect: bollard::models::ImageInspect,
+        verified: bool,
+        seq: &mut Sequence,
+        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut Docker,
+    ) {
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(seq)
+            .with(
+                predicate::eq(inspect_target.to_string()),
+                predicate::always(),
+            )
+            .returning({
+                let inspect = inspect.clone();
+                move |_, _| Ok(inspect.clone())
+            });
+
+        expect_available_image_send(
+            device,
+            seq,
+            AvailableImage::with_inspect(&id, inspect, verified),
+            AvailableImageStatus::Pulled,
+        );
+    }
+
+    fn expect_image_pull_rejected(
+        id: Uuid,
+        reference: &str,
+        seq: &mut Sequence,
+        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut Docker,
+    ) {
+        expect_fetch_image(id, reference, seq, device, client);
+        client.expect_create_image().never();
+        expect_image_event(device, seq, &id, ImageEventStatus::Error);
+    }
+
+    fn expect_policy_created(
+        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+    ) {
+        expect_available_image_policy_send(device, seq, id, ImagePolicyStatus::Present);
+        expect_image_policy_event(device, seq, id, ImagePolicyEventStatus::Created);
+    }
+
+    fn expect_policy_error(
+        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+    ) {
+        expect_available_image_policy_send(device, seq, id, ImagePolicyStatus::Error);
+        expect_image_policy_event(device, seq, id, ImagePolicyEventStatus::Error);
+    }
+
+    fn expect_policy_removed(
+        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+    ) {
+        expect_available_image_policy_unset(device, seq, id);
+        expect_image_policy_event(device, seq, id, ImagePolicyEventStatus::Removed);
+    }
+
+    async fn send_policy_event(
+        handle: &mut ServiceHandle<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
+        service: &mut Service<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
+        events: &mut mpsc::Receiver<ContainerEvent>,
+        registry_id: &Sha256Digest,
+        field: &str,
+        value: Option<&str>,
+    ) {
+        let req = ContainerRequest::from_event(image_policy_event(
+            &format!("/policy/{registry_id}/{field}"),
+            value,
+        ))
+        .unwrap();
+        handle
+            .on_event(&CancellationToken::new(), req)
+            .await
+            .unwrap();
+        service.on_event(events.recv().await.unwrap()).await;
     }
 
     #[test]
@@ -814,69 +916,34 @@ mod tests {
         let bad_id = Sha256Digest::hash(bad_scope.as_bytes());
         let stale_id = Sha256Digest::hash(b"gcr.io/old-project");
 
-        device
-            .expect_interface_props()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq("io.edgehog.devicemanager.apps.ImagePolicy"))
-            .returning(move |_| {
-                Ok(vec![
-                    StoredProp {
-                        interface: "io.edgehog.devicemanager.apps.ImagePolicy".to_string(),
-                        path: format!("/policy/{bad_id}/repository"),
-                        value: AstarteData::String(bad_scope.to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Server,
-                    },
-                    StoredProp {
-                        interface: "io.edgehog.devicemanager.apps.ImagePolicy".to_string(),
-                        path: format!("/policy/{bad_id}/type"),
-                        value: AstarteData::String("Reject".to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Server,
-                    },
-                ])
-            });
+        expect_stored_image_policies(
+            &mut device,
+            &mut seq,
+            &[
+                (bad_id, "repository", bad_scope),
+                (bad_id, "type", "Reject"),
+            ],
+        );
 
-        device
-            .expect_interface_props()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(
-                "io.edgehog.devicemanager.apps.AvailableImagePolicies",
-            ))
-            .returning(move |_| {
-                Ok(vec![StoredProp {
-                    interface: "io.edgehog.devicemanager.apps.AvailableImagePolicies".to_string(),
-                    path: format!("/{stale_id}/status"),
-                    value: AstarteData::String("Present".to_string()),
-                    interface_major: 0,
-                    ownership: Ownership::Device,
-                }])
-            });
+        expect_available_image_policy_fetch(
+            &mut device,
+            &mut seq,
+            vec![stored_available_image_policy_prop(
+                stale_id,
+                ImagePolicyStatus::Present,
+            )],
+        );
 
         // Stale policy must be unset first
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{stale_id}/status")),
-            )
-            .returning(|_, _| Ok(()));
+        expect_available_image_policy_unset(&mut device, &mut seq, &stale_id);
 
         // Must report Error once for bad_id (and NOT overwrite it with Missing afterwards)
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{bad_id}/status")),
-                predicate::eq(AstarteData::from("Error")),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &bad_id,
+            ImagePolicyStatus::Error,
+        );
 
         let applied = service.sync_image_policies(&mut device).await.unwrap();
         assert!(!applied);
@@ -909,49 +976,19 @@ mod tests {
         );
 
         // Send dynamic ImagePolicy pieces for `docker.io` -> `Reject`
-        let registry_id = crate::requests::image_policy::tests::registry_id_for("docker.io");
+        let registry_id = registry_id_for("docker.io");
 
-        // Incomplete rule -> Missing status
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Missing")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        // Complete rule -> Present status and Created event
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Present")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Created"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
+        expect_policy_created(&mut device, &mut seq, &registry_id);
 
         // ImageResource::up inspects the image again, sees 404, sets /pulled = false,
         // and then rejects the pull before create_image is ever called.
-        expect_fetch_image(
+        expect_image_pull_rejected(
             image.id.0,
             &image.reference,
             &mut seq,
@@ -959,47 +996,31 @@ mod tests {
             &mut client,
         );
 
-        client.expect_create_image().never();
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let image_endpoint = format!("/{}", image.id);
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImageEvent"
-                        && path == image_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Error"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
-
         let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
 
         // Publish image request
         let req = ContainerRequest::from_event(create_image_request_event(&image)).unwrap();
         handle.on_event(&cancel, req).await.unwrap();
-        let event = events.recv().await.unwrap();
-        service.on_event(event).await;
-
-        let repo_req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/repository"),
-                Some("docker.io"),
-            ))
-            .unwrap();
-        handle.on_event(&cancel, repo_req).await.unwrap();
         service.on_event(events.recv().await.unwrap()).await;
 
-        let type_req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                Some("Reject"),
-            ))
-            .unwrap();
-        handle.on_event(&cancel, type_req).await.unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "repository",
+            Some("docker.io"),
+        )
+        .await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            Some("Reject"),
+        )
+        .await;
 
         // Attempting to pull the missing image must fail with ResourceError::ImageRejected
         let res = ImageResource::up(service.context(image.id.0)).await;
@@ -1014,8 +1035,7 @@ mod tests {
         let deployment_id = Uuid::new_v4();
         let image = create_image_req(deployment_id);
 
-        let policies =
-            ImagePolicyService::new(crate::properties::image_policy::ContainerPolicy::Reject);
+        let policies = ImagePolicyService::new(ContainerPolicy::Reject);
 
         let mut client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1034,30 +1054,13 @@ mod tests {
             &mut device,
             &mut client,
         );
-
-        expect_fetch_image(
+        expect_image_pull_rejected(
             image.id.0,
             &image.reference,
             &mut seq,
             &mut device,
             &mut client,
         );
-
-        client.expect_create_image().never();
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let image_endpoint = format!("/{}", image.id);
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImageEvent"
-                        && path == image_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Error"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
 
         let (mut service, mut handle, mut events) =
             mock_service_with_policies(&tempdir, client, device, policies).await;
@@ -1079,8 +1082,7 @@ mod tests {
         let mut image = create_image_req(deployment_id);
         image.pull_policy = Some("IfNotPresent".to_string());
 
-        let policies =
-            ImagePolicyService::new(crate::properties::image_policy::ContainerPolicy::Reject);
+        let policies = ImagePolicyService::new(ContainerPolicy::Reject);
 
         let mut client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1106,44 +1108,27 @@ mod tests {
             ..Default::default()
         };
 
-        client
-            .expect_inspect_image()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(image.reference.clone()), predicate::always())
-            .returning({
-                let cached_inspect = cached_inspect.clone();
-                move |_, _| Ok(cached_inspect.clone())
-            });
-
-        expect_available_image_send(
-            &mut device,
+        expect_fetch_cached_image(
+            image.id.0,
+            &image.reference,
+            cached_inspect.clone(),
+            false,
             &mut seq,
-            AvailableImage::with_inspect(&Uuid::from(image.id), cached_inspect.clone(), false),
-            AvailableImageStatus::Pulled,
+            &mut device,
+            &mut client,
         );
 
         // During ImageResource::up -> fetch sees cached image (`State::Existing`),
         // sets pulled=true, status=Pulled, imageId, and verified=false, and does NOT call
         // create_image or fail.
-        client
-            .expect_inspect_image()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("sha256:cached-local-id".to_string()),
-                predicate::always(),
-            )
-            .returning({
-                let cached_inspect = cached_inspect.clone();
-                move |_, _| Ok(cached_inspect.clone())
-            });
-
-        expect_available_image_send(
-            &mut device,
+        expect_fetch_cached_image(
+            image.id.0,
+            "sha256:cached-local-id",
+            cached_inspect,
+            false,
             &mut seq,
-            AvailableImage::with_inspect(&Uuid::from(image.id), cached_inspect, false),
-            AvailableImageStatus::Pulled,
+            &mut device,
+            &mut client,
         );
 
         client.expect_create_image().never();
@@ -1162,12 +1147,9 @@ mod tests {
 
     #[tokio::test]
     async fn should_load_stored_image_policies_on_initialize() {
-        use astarte_device_sdk::astarte_interfaces::schema::Ownership;
-        use astarte_device_sdk::store::StoredProp;
-
         let tempdir = TempDir::new().unwrap();
 
-        let registry_id = crate::requests::image_policy::tests::registry_id_for("docker.io");
+        let registry_id = registry_id_for("docker.io");
 
         let client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1179,51 +1161,21 @@ mod tests {
             .in_sequence(&mut seq)
             .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
 
-        device
-            .expect_interface_props()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq("io.edgehog.devicemanager.apps.ImagePolicy"))
-            .returning(move |_| {
-                Ok(vec![
-                    StoredProp {
-                        interface: "io.edgehog.devicemanager.apps.ImagePolicy".to_string(),
-                        path: format!("/policy/{registry_id}/repository"),
-                        value: AstarteData::String("docker.io".to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Server,
-                    },
-                    StoredProp {
-                        interface: "io.edgehog.devicemanager.apps.ImagePolicy".to_string(),
-                        path: format!("/policy/{registry_id}/type"),
-                        value: AstarteData::String("Reject".to_string()),
-                        interface_major: 0,
-                        ownership: Ownership::Server,
-                    },
-                ])
-            });
-
-        // No previously published policy statuses
-        device
-            .expect_interface_props()
-            .once()
-            .in_sequence(&mut seq)
-            .with(predicate::eq(
-                "io.edgehog.devicemanager.apps.AvailableImagePolicies",
-            ))
-            .returning(|_| Ok(Vec::new()));
-
-        // The stored rule is complete -> Present status
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Present")),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_stored_image_policies(
+            &mut device,
+            &mut seq,
+            &[
+                (registry_id, "repository", "docker.io"),
+                (registry_id, "type", "Reject"),
+            ],
+        );
+        expect_available_image_policy_fetch(&mut device, &mut seq, Vec::new());
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Present,
+        );
 
         let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
 
@@ -1238,7 +1190,7 @@ mod tests {
     async fn should_report_image_policy_status_and_events() {
         let tempdir = TempDir::new().unwrap();
 
-        let registry_id = crate::requests::image_policy::tests::registry_id_for("docker.io");
+        let registry_id = registry_id_for("docker.io");
 
         let client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1251,211 +1203,94 @@ mod tests {
             .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
 
         // 1. Incomplete rule -> Missing status, no event
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Missing")),
-            )
-            .returning(|_, _, _| Ok(()));
-
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
         // 2. Complete rule -> Present status and Created event
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Present")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Created"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
-
+        expect_policy_created(&mut device, &mut seq, &registry_id);
         // 3. SignedBy -> Error status and Error event, keeping previous Reject rule active
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Error")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Error"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
-
+        expect_policy_error(&mut device, &mut seq, &registry_id);
         // 4. Invalid scope -> Error status and Error event
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Error")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Error"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
-
-        // 5. Unset the repository -> rule incomplete again -> Missing status
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Missing")),
-            )
-            .returning(|_, _, _| Ok(()));
-
+        expect_policy_error(&mut device, &mut seq, &registry_id);
+        // 5. Unset repository -> incomplete again -> Missing status
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
         // 6. Unset all fields -> status property is unset and Removed event is sent
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-            )
-            .returning(|_, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Removed"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
+        expect_policy_removed(&mut device, &mut seq, &registry_id);
 
         let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
 
         // 1. Incomplete rule
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/repository"),
-                Some("docker.io"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "repository",
+            Some("docker.io"),
+        )
+        .await;
 
         // 2. Complete rule
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                Some("Reject"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            Some("Reject"),
+        )
+        .await;
 
         // 3. SignedBy -> rejected with Error, Reject stays active
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                Some("SignedBy"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            Some("SignedBy"),
+        )
+        .await;
         assert!(!service.policies.is_allowed("postgres:15"));
 
         // 4. Invalid scope
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/repository"),
-                Some("   /"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "repository",
+            Some("   /"),
+        )
+        .await;
 
         // 5 & 6. Unset all the fields
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/repository"),
-                None,
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
-
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                None,
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "repository",
+            None,
+        )
+        .await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            None,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1464,7 +1299,7 @@ mod tests {
         use edgehog_store::models::containers::image::ImageStatus;
 
         let tempdir = TempDir::new().unwrap();
-        let registry_id = crate::requests::image_policy::tests::registry_id_for("docker.io");
+        let registry_id = registry_id_for("docker.io");
         let deployment_id = Uuid::new_v4();
 
         let postgres_id = Uuid::new_v4();
@@ -1482,77 +1317,26 @@ mod tests {
             .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
 
         // 1. Incomplete rule -> Missing status, no image re-evaluation
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Missing")),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
 
         // 2. Complete Reject rule for docker.io -> Present status, Created event,
         //    and only the pulled postgres:15 image gets verified = false
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Present")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .withf({
-                let event_endpoint = format!("/{registry_id}");
-                move |interface, path, data, _| {
-                    interface == "io.edgehog.devicemanager.apps.ImagePolicyEvent"
-                        && path == event_endpoint
-                        && data.get("status") == Some(&AstarteData::from("Created"))
-                }
-            })
-            .returning(|_, _, _, _| Ok(()));
-
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{postgres_id}/verified")),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_policy_created(&mut device, &mut seq, &registry_id);
+        expect_verified_send(&mut device, &mut seq, &postgres_id, false);
 
         // 3. Unset /type -> Missing status, and postgres:15 flips back to verified = true
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImagePolicies"),
-                predicate::eq(format!("/{registry_id}/status")),
-                predicate::eq(AstarteData::from("Missing")),
-            )
-            .returning(|_, _, _| Ok(()));
-
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{postgres_id}/verified")),
-                predicate::eq(AstarteData::Boolean(true)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_image_policy_send(
+            &mut device,
+            &mut seq,
+            &registry_id,
+            ImagePolicyStatus::Missing,
+        );
+        expect_verified_send(&mut device, &mut seq, &postgres_id, true);
 
         let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
 
@@ -1612,42 +1396,36 @@ mod tests {
             .unwrap();
 
         // 1. Set repository scope
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/repository"),
-                Some("docker.io"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "repository",
+            Some("docker.io"),
+        )
+        .await;
 
         // 2. Set type = Reject
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                Some("Reject"),
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            Some("Reject"),
+        )
+        .await;
 
         // 3. Unset type
-        let req =
-            ContainerRequest::from_event(crate::requests::image_policy::tests::image_policy_event(
-                &format!("/policy/{registry_id}/type"),
-                None,
-            ))
-            .unwrap();
-        handle
-            .on_event(&CancellationToken::new(), req)
-            .await
-            .unwrap();
-        service.on_event(events.recv().await.unwrap()).await;
+        send_policy_event(
+            &mut handle,
+            &mut service,
+            &mut events,
+            &registry_id,
+            "type",
+            None,
+        )
+        .await;
     }
 }

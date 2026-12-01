@@ -357,7 +357,7 @@ impl<D> Service<D> {
             Ok(images) => images,
             Err(err) => {
                 error!(
-                    error = format!("{:#}", eyre::Report::new(err)),
+                    error = %eyre::Report::new(err),
                     "couldn't load pulled images to re-evaluate policies"
                 );
 
@@ -377,7 +377,7 @@ impl<D> Service<D> {
                 .await
             {
                 error!(
-                    error = format!("{:#}", eyre::Report::new(err)),
+                    error = %eyre::Report::new(err),
                     %id,
                     "couldn't publish verified status for image"
                 );

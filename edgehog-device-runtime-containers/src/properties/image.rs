@@ -192,7 +192,6 @@ pub mod tests {
     use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
 
-    use mockall::predicate;
     use rstest::rstest;
     use uuid::Uuid;
 
@@ -238,6 +237,15 @@ pub mod tests {
         );
 
         expect_send_field(client, seq, INTERFACE, image.id, "status", status);
+    }
+
+    pub(crate) fn expect_verified_send(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Uuid,
+        verified: bool,
+    ) {
+        expect_send_field(client, seq, INTERFACE, id, "verified", verified);
     }
 
     pub(crate) fn expect_available_image_unset(
@@ -393,16 +401,7 @@ pub mod tests {
         let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
         let mut seq = Sequence::new();
 
-        client
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableImages"),
-                predicate::eq(format!("/{id}/verified")),
-                predicate::eq(AstarteData::Boolean(true)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_verified_send(&mut client, &mut seq, &id, true);
 
         image.send_verified(&mut client, true).await.unwrap();
     }

@@ -71,19 +71,27 @@ impl From<ImagePolicyEventStatus> for AstarteData {
 }
 
 #[cfg(test)]
-mod tests {
-    use astarte_device_sdk::aggregate::AstarteObject;
+pub(crate) mod tests {
     use astarte_device_sdk::pairing::api::PairingApi;
     use astarte_device_sdk::store::SqliteStore;
     use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
-    use mockall::predicate;
     use rstest::rstest;
 
+    use crate::events::tests::{expect_event_send, expect_event_status};
     use crate::util::Sha256Digest;
 
     use super::*;
+
+    pub(crate) fn expect_image_policy_event(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Sha256Digest,
+        status: ImagePolicyEventStatus,
+    ) {
+        expect_event_status::<ImagePolicyEvent>(client, seq, id, status);
+    }
 
     #[tokio::test]
     async fn should_send_event() {
@@ -91,28 +99,9 @@ mod tests {
         let mut seq = Sequence::new();
 
         let id = Sha256Digest::hash(b"docker.io");
-
-        let exp_p = format!("/{id}");
-        client
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.ImagePolicyEvent"),
-                predicate::eq(exp_p),
-                predicate::eq(AstarteObject::from_iter([
-                    ("status".to_string(), AstarteData::from("Created")),
-                    ("message".to_string(), AstarteData::from("")),
-                    (
-                        "addInfo".to_string(),
-                        AstarteData::from(Vec::<String>::new()),
-                    ),
-                ])),
-                predicate::always(),
-            )
-            .returning(|_, _, _, _| Ok(()));
-
         let event = ImagePolicyEvent::with_status(ImagePolicyEventStatus::Created);
+
+        expect_event_send(&mut client, &mut seq, &id, event.clone());
 
         event.send(&id, &mut client).await;
     }
@@ -123,32 +112,13 @@ mod tests {
         let mut seq = Sequence::new();
 
         let id = Sha256Digest::hash(b"quay.io/my-org");
-
-        let exp_p = format!("/{id}");
-        client
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.ImagePolicyEvent"),
-                predicate::eq(exp_p),
-                predicate::eq(AstarteObject::from_iter([
-                    ("status".to_string(), AstarteData::from("Error")),
-                    ("message".to_string(), AstarteData::from("some failure")),
-                    (
-                        "addInfo".to_string(),
-                        AstarteData::from(vec!["cause".to_string()]),
-                    ),
-                ])),
-                predicate::always(),
-            )
-            .returning(|_, _, _, _| Ok(()));
-
         let event = ImagePolicyEvent::new(
             ImagePolicyEventStatus::Error,
             "some failure",
             vec!["cause".to_string()],
         );
+
+        expect_event_send(&mut client, &mut seq, &id, event.clone());
 
         event.send(&id, &mut client).await;
     }
