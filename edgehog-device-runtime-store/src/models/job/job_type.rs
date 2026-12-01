@@ -37,6 +37,8 @@ pub enum JobType {
     FileTransfer = 0,
     /// File storage task
     FileStorage = 1,
+    /// Container management and housekeeping task
+    Containers = 2,
 }
 
 impl From<JobType> for i32 {
@@ -52,6 +54,7 @@ impl TryFrom<i32> for JobType {
         match value {
             0 => Ok(JobType::FileTransfer),
             1 => Ok(JobType::FileStorage),
+            2 => Ok(JobType::Containers),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -93,6 +96,7 @@ mod tests {
     #[rstest]
     #[case(JobType::FileTransfer)]
     #[case(JobType::FileStorage)]
+    #[case(JobType::Containers)]
     fn job_type_roundtrip(#[context] ctx: Context, #[case] value: JobType) {
         let i = i32::from(value);
 

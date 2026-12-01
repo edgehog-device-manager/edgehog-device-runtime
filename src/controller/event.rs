@@ -38,6 +38,8 @@ pub enum RuntimeEvent {
     Led(crate::led_behavior::LedEvent),
     #[cfg(feature = "containers")]
     Container(Box<edgehog_containers::requests::ContainerRequest>),
+    #[cfg(feature = "containers")]
+    SystemPrune(crate::containers::interface::SystemPruneRequest),
     #[cfg(feature = "forwarder")]
     Forwarder(edgehog_forwarder::astarte::SessionInfo),
 }
@@ -70,6 +72,10 @@ impl Display for RuntimeEvent {
             #[cfg(feature = "containers")]
             RuntimeEvent::Container(_container_request) => {
                 write!(f, "Container")
+            }
+            #[cfg(feature = "containers")]
+            RuntimeEvent::SystemPrune(_system_prune) => {
+                write!(f, "SystemPrune")
             }
             #[cfg(feature = "forwarder")]
             RuntimeEvent::Forwarder(_session_info) => {
@@ -107,6 +113,11 @@ impl FromEvent for RuntimeEvent {
             #[cfg(all(feature = "zbus", target_os = "linux"))]
             "io.edgehog.devicemanager.OTARequest" => {
                 crate::ota::event::OtaRequest::from_event(event).map(RuntimeEvent::Ota)
+            }
+            #[cfg(feature = "containers")]
+            "io.edgehog.devicemanager.apps.SystemPruneRequest" => {
+                crate::containers::interface::SystemPruneRequest::from_event(event)
+                    .map(RuntimeEvent::SystemPrune)
             }
             #[cfg(feature = "containers")]
             interface if interface.starts_with("io.edgehog.devicemanager.apps") => {

@@ -239,6 +239,9 @@ bindgen = [
 # Enable the container management service
 containers = [
   "dep:edgehog-containers",
+  "dep:minicbor",
+  "dep:rustix",
+  "dep:windows-sys",
   "edgehog-service?/containers",
 ]
 # Feature to make it easier to cross compile the runtime, it requires clang and cmake to be

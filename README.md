@@ -160,8 +160,16 @@ The container service can be configured in the main `config.toml`, by adding the
 [containers]
 # If the container service cannot be initialized it will exit the device runtime with an error
 required = false
-# Maximum number of retries if the service is require.
-max_retires = 10
+# Maximum number of retries if the service is required.
+max_retries = 10
+
+[containers.housekeeping]
+# Enables periodic automatic pruning of unused container images (default: true)
+enabled = true
+# Interval in seconds between disk usage checks (default: 3600)
+interval_secs = 3600
+# Percentage of total disk space to keep free before pruning unused images (default: 20)
+storage_reserved = 20
 ```
 
 ## Contributing
