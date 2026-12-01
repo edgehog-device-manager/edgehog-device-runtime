@@ -14,6 +14,11 @@ enabled = true
 required = true
 max_retries = 3
 
+[containers.housekeeping]
+enabled = true
+interval_secs = 1800
+storage_reserved = 25
+
 [service]
 enabled = true
 

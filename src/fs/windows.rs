@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetVolumePathNameW,
 };
 
-use crate::file_transfer::file_system::store::FsStat;
+use super::FsStat;
 
 pub(crate) fn get_disk_free_space(path: &Path) -> io::Result<FsStat> {
     // https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation

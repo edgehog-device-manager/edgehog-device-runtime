@@ -35,6 +35,7 @@ pub(crate) mod container;
 pub(crate) mod event;
 pub(crate) mod image;
 pub(crate) mod network;
+pub(crate) mod system;
 pub(crate) mod volume;
 
 /// Docker container manager

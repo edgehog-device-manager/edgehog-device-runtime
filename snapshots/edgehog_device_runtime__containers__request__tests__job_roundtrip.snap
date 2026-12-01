@@ -1,0 +1,8 @@
+---
+source: src/containers/request.rs
+expression: Hexdump(data)
+---
+Length: 3 (0x3) bytes
+0000: | 1000 0010 | (0x82) '.'
+0001: | 1111 0101 | (0xf5) '.'
+0002: | 1111 0101 | (0xf5) '.'

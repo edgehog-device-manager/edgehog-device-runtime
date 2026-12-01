@@ -1,0 +1,13 @@
+{
+  "events": [
+    {
+      "interface": "io.edgehog.devicemanager.apps.SystemPruneRequest",
+      "path": "/prune",
+      "data": {
+        "requestId": "de538785-7c38-45e4-9b77-bea4b79dd131",
+        "image": true,
+        "container": true
+      }
+    }
+  ]
+}
