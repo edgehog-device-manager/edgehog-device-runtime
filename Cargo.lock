@@ -2852,6 +2852,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ota-service"
+version = "0.13.3"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "edgehog-device-runtime",
+ "eyre",
+ "futures",
+ "pretty_assertions",
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "owo-colors"
 version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
