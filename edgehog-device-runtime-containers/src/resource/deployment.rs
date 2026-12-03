@@ -29,6 +29,26 @@ use crate::properties::{
 
 use super::{Context, Resource, Result};
 
+// /// Row for a deployment
+// ///
+// /// It's made of the columns: container_id, image_id, network_id, volume_id
+// pub(crate) type DeploymentRow = (
+//     // container_id
+//     SqlUuid,
+//     // container_idx
+//     i64,
+//     // image_id
+//     SqlUuid,
+//     Option<ContainerNetwork>,
+//     Option<ContainerVolume>,
+//     Option<ContainerDeviceMapping>,
+//     Option<ContainerDeviceRequest>,
+//     Option<ContainerFileBind>,
+//     Option<ContainerEnvFile>,
+//     // net_option_id
+//     Option<SqlUuid>,
+// );
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Deployment {
     pub(crate) containers: BTreeMap<i64, Uuid>,
@@ -39,6 +59,7 @@ pub(crate) struct Deployment {
     pub(crate) device_requests: FxHashSet<Uuid>,
     pub(crate) file_binds: FxHashSet<Uuid>,
     pub(crate) env_files: FxHashSet<Uuid>,
+    pub(crate) network_options: FxHashSet<Uuid>,
 }
 
 impl<D> Resource<D> for Deployment

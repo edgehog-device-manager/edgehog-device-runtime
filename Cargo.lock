@@ -1351,6 +1351,7 @@ dependencies = [
  "pretty_assertions",
  "rstest",
  "rustc-hash",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -1421,6 +1422,7 @@ dependencies = [
 name = "edgehog-device-runtime-store"
 version = "0.13.3"
 dependencies = [
+ "bollard",
  "deadpool",
  "diesel",
  "diesel_migrations",
@@ -1430,6 +1432,8 @@ dependencies = [
  "pretty_assertions",
  "rstest",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
