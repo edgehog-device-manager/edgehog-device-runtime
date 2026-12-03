@@ -23,7 +23,6 @@ use std::fmt::Debug;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cfg_if::cfg_if;
 use edgehog_store::models::job::job_type::JobType;
 use eyre::WrapErr;
 use futures::{Stream, TryStreamExt};
@@ -36,14 +35,10 @@ use crate::file_transfer::config::Percentage;
 use crate::file_transfer::encoding::Paths;
 use crate::file_transfer::interface::file::StoredFile;
 use crate::file_transfer::request::{Encoding, FileDigest, TransferJobTag};
+use crate::fs::FsStat;
 use crate::jobs::Queue;
 
 use super::{FileOptions, WriteHandle};
-
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
 
 /// Stores files in the storage
 #[derive(Debug)]
@@ -384,37 +379,6 @@ impl Space for Fs {
         }
 
         Ok(())
-    }
-}
-
-/// Information of a mounted filesystem.
-///
-/// We use bytes to overcome cross system compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FsStat {
-    /// Fragment size
-    ///
-    /// Size of a single contiguous fragment of data that can be stored.
-    fragment_size: u64,
-    /// Filesystem user space.
-    ///
-    /// Space on fs to store data for an unprivileged user, calculated as multiple of fragment size.
-    user_avail: u64,
-    /// Total filesystem space.
-    ///
-    /// Total filesystem space calculated as a multiple of fragment size.
-    fs_total: u64,
-}
-
-impl FsStat {
-    fn read(path: &Path) -> io::Result<Self> {
-        cfg_if! {
-            if #[cfg(windows)] {
-                self::windows::get_disk_free_space(path)
-            } else {
-                self::unix::read_statvfs(path)
-            }
-        }
     }
 }
 

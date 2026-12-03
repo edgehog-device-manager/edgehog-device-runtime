@@ -61,6 +61,8 @@ pub struct Runtime<T> {
     storage_manager: Option<mpsc::Sender<crate::storage::interface::DeleteFile>>,
     #[cfg(feature = "containers")]
     containers_tx: Option<mpsc::Sender<Box<edgehog_containers::requests::ContainerRequest>>>,
+    #[cfg(feature = "containers")]
+    system_prune_tx: Option<mpsc::Sender<crate::containers::interface::SystemPruneRequest>>,
     #[cfg(feature = "forwarder")]
     forwarder: Option<mpsc::Sender<edgehog_forwarder::astarte::SessionInfo>>,
     #[cfg(all(feature = "zbus", target_os = "linux"))]
@@ -89,7 +91,7 @@ impl<C> Runtime<C> {
             .await
             .wrap_err("couldn't connect to container store")?;
 
-        #[cfg(feature = "file-transfer")]
+        #[cfg(any(feature = "file-transfer", feature = "containers"))]
         let jobs = {
             use crate::jobs::Queue;
 
@@ -112,10 +114,12 @@ impl<C> Runtime<C> {
         };
 
         #[cfg(feature = "containers")]
-        let (containers_tx, container_handle) = Self::setup_containers(
+        let (containers_tx, system_prune_tx, container_handle) = Self::setup_containers(
             &client,
             opts.containers,
             &store,
+            jobs.clone(),
+            &opts.store_directory,
             tasks,
             cancel.child_token(),
         )
@@ -198,6 +202,8 @@ impl<C> Runtime<C> {
             storage_manager,
             #[cfg(feature = "containers")]
             containers_tx,
+            #[cfg(feature = "containers")]
+            system_prune_tx,
             #[cfg(feature = "forwarder")]
             forwarder,
             #[cfg(all(feature = "zbus", target_os = "linux"))]
@@ -300,10 +306,13 @@ impl<C> Runtime<C> {
         device: &C,
         config: crate::containers::ContainersConfig,
         store: &edgehog_store::db::Handle,
+        jobs: crate::jobs::Queue,
+        store_dir: &std::path::Path,
         tasks: &mut JoinSet<eyre::Result<()>>,
         cancel: CancellationToken,
     ) -> eyre::Result<(
         Option<mpsc::Sender<Box<edgehog_containers::requests::ContainerRequest>>>,
+        Option<mpsc::Sender<crate::containers::interface::SystemPruneRequest>>,
         Option<std::sync::Arc<crate::containers::ContainerHandle>>,
     )>
     where
@@ -312,16 +321,17 @@ impl<C> Runtime<C> {
         if !config.enabled {
             tracing::info!("container service not enabled");
 
-            return Ok((None, None));
+            return Ok((None, None, None));
         }
 
-        let containers = crate::containers::setup(tasks, config, device, store, cancel)
-            .await
-            .wrap_err("couldn't create container service")?;
+        let containers =
+            crate::containers::setup(tasks, config, device, store, jobs, store_dir, cancel)
+                .await
+                .wrap_err("couldn't create container service")?;
 
         match containers {
-            Some((tx, handle)) => Ok((Some(tx), Some(handle))),
-            None => Ok((None, None)),
+            Some((tx, prune_tx, handle)) => Ok((Some(tx), Some(prune_tx), Some(handle))),
+            None => Ok((None, None, None)),
         }
     }
 
@@ -515,6 +525,16 @@ impl<C> Runtime<C> {
                     }
                 } else {
                     error!("received event on container interface, but the service is disabled");
+                }
+            }
+            #[cfg(feature = "containers")]
+            RuntimeEvent::SystemPrune(event) => {
+                if let Some(system_prune_tx) = &self.system_prune_tx {
+                    if system_prune_tx.send(event).await.is_err() {
+                        error!("couldn't handle the system prune event")
+                    }
+                } else {
+                    error!("received event on system prune interface, but the service is disabled");
                 }
             }
             #[cfg(feature = "forwarder")]

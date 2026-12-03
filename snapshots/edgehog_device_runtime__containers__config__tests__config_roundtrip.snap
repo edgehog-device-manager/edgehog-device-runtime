@@ -1,0 +1,12 @@
+---
+source: src/containers/config.rs
+expression: toml_str
+---
+enabled = true
+required = false
+max_retries = 10
+
+[housekeeping]
+enabled = true
+interval_secs = 1800
+storage_reserved = 25

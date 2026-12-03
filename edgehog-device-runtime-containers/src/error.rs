@@ -34,6 +34,10 @@ pub enum DockerError {
     Events(#[source] bollard::errors::Error),
     /// couldn't ping the docker daemon
     Ping(#[source] bollard::errors::Error),
+    /// couldn't retrieve docker system info
+    Info(#[source] bollard::errors::Error),
+    /// couldn't retrieve docker disk usage
+    DataUsage(#[source] bollard::errors::Error),
     /// couldn't complete the image operation
     Image(#[from] ImageError),
     /// couldn't complete the volume operation

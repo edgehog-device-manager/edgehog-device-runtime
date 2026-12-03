@@ -284,6 +284,11 @@ fn add_containers<C, S>(
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.apps.VolumeCommand.json");
     const APPS_VOLUME_EVENT: &str =
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.apps.VolumeEvent.json");
+    const APPS_SYSTEM_PRUNE_REQUEST: &str =
+        include_str!("../../deps/interfaces/io.edgehog.devicemanager.apps.SystemPruneRequest.json");
+    const APPS_SYSTEM_PRUNE_RESPONSE: &str = include_str!(
+        "../../deps/interfaces/io.edgehog.devicemanager.apps.SystemPruneResponse.json"
+    );
 
     if config.enabled {
         builder = builder
@@ -322,7 +327,9 @@ fn add_containers<C, S>(
             .interface_str(APPS_STATS_CONTAINER_PROCESSES)?
             .interface_str(APPS_STATS_VOLUME_USAGE)?
             .interface_str(APPS_VOLUME_COMMAND)?
-            .interface_str(APPS_VOLUME_EVENT)?;
+            .interface_str(APPS_VOLUME_EVENT)?
+            .interface_str(APPS_SYSTEM_PRUNE_REQUEST)?
+            .interface_str(APPS_SYSTEM_PRUNE_RESPONSE)?;
     }
 
     Ok(builder)

@@ -16,6 +16,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::Path;
 use std::sync::Arc;
 
 use astarte_device_sdk::prelude::PropAccess;
@@ -27,8 +28,7 @@ use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
 use eyre::WrapErr;
 use eyre::eyre;
-use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
@@ -43,44 +43,28 @@ cfg_if::cfg_if! {
 
 use crate::Client;
 use crate::controller::EVENT_BUFFER;
-use crate::controller::actor::Actor;
+use crate::controller::actor::{Actor, Persisted};
+use crate::jobs::Queue;
+
+pub use self::config::{ContainersConfig, HousekeepingConfig};
+use self::housekeeping::{Housekeeping, Receiver as HousekeepingReceiver};
+use self::interface::SystemPruneRequest;
+
+pub mod config;
+pub(crate) mod housekeeping;
+pub(crate) mod interface;
+pub(crate) mod request;
 
 /// Maximum number of retries for the initialization of the service
 pub const MAX_INIT_RETRIES: usize = 10;
 /// Max number of events
 pub const CHANNEL_SIZE: usize = 64;
 
-/// Configuration for the container service.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub struct ContainersConfig {
-    #[serde(default = "ContainersConfig::default_enabled")]
-    pub(crate) enabled: bool,
-    /// Flag to make the container service is required
-    #[serde(default)]
-    required: bool,
-    /// Maximum number of retries for the initialization of the service
-    #[serde(default = "ContainersConfig::default_max_retries")]
-    max_retries: usize,
-}
-
-impl ContainersConfig {
-    const fn default_enabled() -> bool {
-        true
-    }
-    const fn default_max_retries() -> usize {
-        MAX_INIT_RETRIES
-    }
-}
-
-impl Default for ContainersConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            required: false,
-            max_retries: Self::default_max_retries(),
-        }
-    }
-}
+pub(crate) type ContainerSetup = (
+    mpsc::Sender<Box<ContainerRequest>>,
+    mpsc::Sender<SystemPruneRequest>,
+    Arc<ContainerHandle>,
+);
 
 // Setups the containers
 pub(crate) async fn setup<D>(
@@ -88,8 +72,10 @@ pub(crate) async fn setup<D>(
     config: ContainersConfig,
     device: &D,
     store: &db::Handle,
+    jobs: Queue,
+    store_dir: &Path,
     cancel: CancellationToken,
-) -> eyre::Result<Option<(mpsc::Sender<Box<ContainerRequest>>, Arc<ContainerHandle>)>>
+) -> eyre::Result<Option<ContainerSetup>>
 where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
@@ -111,15 +97,17 @@ where
 
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (container_tx, container_rx) = tokio::sync::mpsc::channel(CHANNEL_SIZE);
+    let (prune_tx, prune_rx) = tokio::sync::mpsc::channel(EVENT_BUFFER);
 
-    let store = StateStore::new(store.clone());
+    let state_store = StateStore::new(store.clone());
+    let op_lock = Arc::new(Mutex::new(()));
 
     // fixes an issue with features normalization when testing with `--all-features --workspace`
     spawn_listener(
         tasks,
         device,
         &config,
-        &store,
+        &state_store,
         &client,
         container_tx.clone(),
         &cancel,
@@ -127,18 +115,33 @@ where
 
     let service = ContainerService {
         config,
-        service: Service::new(client.clone(), device.clone(), store.clone()),
+        service: Service::new(client.clone(), device.clone(), state_store.clone()),
+        op_lock: Arc::clone(&op_lock),
     };
     let receiver = ContainerReceiver {
-        handle: ServiceHandle::new(device.clone(), store.clone(), container_tx),
+        handle: ServiceHandle::new(device.clone(), state_store.clone(), container_tx),
     };
+
+    let hk_notify = Arc::new(Notify::new());
+    let hk_worker = Housekeeping::new(
+        config.housekeeping,
+        client.clone(),
+        device.clone(),
+        jobs.clone(),
+        Arc::clone(&hk_notify),
+        op_lock,
+        store_dir.to_path_buf(),
+    );
+    let hk_receiver = HousekeepingReceiver::new(jobs, hk_notify, device.clone());
 
     tasks.spawn(service.run(container_rx, cancel.clone()));
     tasks.spawn(receiver.run(rx, cancel.clone()));
+    tasks.spawn(hk_worker.run(cancel.clone()));
+    tasks.spawn(hk_receiver.run(prune_rx, cancel));
 
-    let container_handle = Arc::new(ContainerHandle::new(client, store));
+    let container_handle = Arc::new(ContainerHandle::new(client, state_store));
 
-    Ok(Some((tx, container_handle)))
+    Ok(Some((tx, prune_tx, container_handle)))
 }
 
 fn spawn_listener<D>(
@@ -222,6 +225,7 @@ where
 struct ContainerService<D> {
     config: ContainersConfig,
     service: Service<D>,
+    op_lock: Arc<Mutex<()>>,
 }
 
 impl<D> Actor for ContainerService<D>
@@ -239,12 +243,14 @@ where
     }
 
     async fn init(&mut self) -> eyre::Result<()> {
+        let _guard = self.op_lock.lock().await;
         self.service.initialize().await?;
 
         Ok(())
     }
 
     async fn handle(&mut self, _cancel: &CancellationToken, msg: Self::Msg) -> eyre::Result<()> {
+        let _guard = self.op_lock.lock().await;
         self.service.on_event(msg).await;
 
         Ok(())

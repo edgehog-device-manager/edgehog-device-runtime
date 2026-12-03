@@ -66,6 +66,8 @@ pub enum ContainerError {
     Start(#[source] BollardError),
     /// couldn't stop container
     Stop(#[source] BollardError),
+    /// couldn't prune stopped containers
+    Prune(#[source] BollardError),
     /// missing image reference in container definition
     Image,
 }

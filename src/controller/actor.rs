@@ -78,7 +78,7 @@ pub trait Actor: Sized {
 }
 
 /// Persisted jobs for an actor
-#[cfg(feature = "file-transfer")]
+#[cfg(any(feature = "file-transfer", feature = "containers"))]
 pub trait Persisted: Sized {
     type Msg: Send + 'static;
 

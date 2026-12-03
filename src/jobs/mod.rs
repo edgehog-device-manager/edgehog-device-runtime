@@ -18,10 +18,13 @@
 
 //! Job queue
 
+#[cfg(feature = "file-transfer")]
 use diesel::dsl::{exists, select};
 use diesel::{delete, insert_into, prelude::*, update};
 use edgehog_store::conversions::SqlUuid;
-use edgehog_store::db::{Handle, HandleError};
+use edgehog_store::db::Handle;
+#[cfg(feature = "file-transfer")]
+use edgehog_store::db::HandleError;
 use edgehog_store::models::job::Job;
 use edgehog_store::models::job::job_type::JobType;
 use edgehog_store::models::job::status::JobStatus;
@@ -30,9 +33,12 @@ use eyre::Context;
 use tracing::{debug, instrument, trace};
 use uuid::Uuid;
 
+#[cfg(feature = "file-transfer")]
 use self::timestamp::Unix;
 
+#[cfg(feature = "file-transfer")]
 pub(crate) mod derive;
+#[cfg(feature = "file-transfer")]
 pub(crate) mod timestamp;
 
 /// Persistent Job Queue
@@ -64,6 +70,7 @@ impl Queue {
         Ok(())
     }
 
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip_all)]
     pub async fn exists(&self, id: &Uuid, job_type: JobType, tag: i32) -> eyre::Result<bool> {
         let id = SqlUuid::new(*id);
@@ -84,6 +91,7 @@ impl Queue {
             .wrap_err("couldn't check for job existence")
     }
 
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip_all)]
     pub async fn contains(&self, job_type: JobType, tag: i32) -> eyre::Result<bool> {
         self.db
@@ -101,6 +109,7 @@ impl Queue {
             .wrap_err("couldn't check if the job type and tag are contained in the directory")
     }
 
+    #[cfg(any(test, feature = "file-transfer"))]
     #[instrument(skip_all)]
     pub async fn insert<J>(&self, job: J) -> eyre::Result<()>
     where
@@ -139,6 +148,7 @@ impl Queue {
         Ok(())
     }
 
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip(self))]
     pub async fn insert_if_missing(&self, job: Job) -> eyre::Result<bool> {
         let was_inserted = self
@@ -183,6 +193,7 @@ impl Queue {
         Ok(())
     }
 
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip(self))]
     pub async fn next_job_tag(&self, job_type: JobType, tag: i32) -> eyre::Result<Option<Job>> {
         let job = self
@@ -237,6 +248,7 @@ impl Queue {
     /// Returns the next instant to sleep until to schedule the job
     ///
     /// It will return an instant at the nth second.
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip(self))]
     pub async fn next_schedule(&self, job_type: JobType) -> eyre::Result<Option<Unix>> {
         let first = self
@@ -257,6 +269,7 @@ impl Queue {
         first.map(Unix::try_from).transpose()
     }
 
+    #[cfg(feature = "file-transfer")]
     #[instrument(skip(self))]
     pub async fn next_scheduled_job(&self, job_type: JobType) -> eyre::Result<Option<Job>> {
         let now = Unix::now()?;
@@ -336,6 +349,7 @@ impl Queue {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(feature = "file-transfer")]
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use edgehog_store::conversions::SqlUuid;
@@ -346,11 +360,13 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
+    #[cfg(feature = "file-transfer")]
     use crate::file_transfer::request::TransferJobTag;
 
     use super::*;
 
     impl Queue {
+        #[cfg(feature = "file-transfer")]
         pub(crate) async fn fetch_file_transfer(
             &self,
             id: &Uuid,
@@ -439,6 +455,7 @@ pub(crate) mod tests {
         assert_eq!(job, simple_job);
     }
 
+    #[cfg(feature = "file-transfer")]
     #[rstest]
     #[tokio::test]
     async fn insert_and_exists(mut simple_job: Job) {
@@ -545,6 +562,7 @@ pub(crate) mod tests {
         assert!(job.is_none());
     }
 
+    #[cfg(feature = "file-transfer")]
     #[tokio::test]
     async fn fetch_next_schedule() {
         let (queue, _dir) = queue("next_schedule").await;
@@ -579,6 +597,7 @@ pub(crate) mod tests {
         assert_eq!(u64::try_from(instant.as_i64()).unwrap(), sched)
     }
 
+    #[cfg(feature = "file-transfer")]
     #[tokio::test]
     async fn fetch_next_schedule_job() {
         let (queue, _dir) = queue("next_schedule").await;
