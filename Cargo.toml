@@ -40,6 +40,7 @@ members = [
   "edgehogctl",
   "hardware-id-service",
   "led-manager-service",
+  "ota-service",
   "proto-codegen",
 ]
 
