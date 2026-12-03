@@ -109,7 +109,12 @@ impl FromEvent for RuntimeEvent {
                 crate::ota::event::OtaRequest::from_event(event).map(RuntimeEvent::Ota)
             }
             #[cfg(feature = "containers")]
-            interface if interface.starts_with("io.edgehog.devicemanager.apps") => {
+            interface
+                if interface.starts_with("io.edgehog.devicemanager.apps")
+                    || (interface
+                        == edgehog_containers::requests::public_key::PublicKey::INTERFACE
+                        && event.path.starts_with("/image/signing/")) =>
+            {
                 edgehog_containers::requests::ContainerRequest::from_event(event)
                     .map(|event| RuntimeEvent::Container(Box::new(event)))
             }
@@ -124,5 +129,94 @@ impl FromEvent for RuntimeEvent {
             )
             .set_ctx(event.interface)),
         }
+    }
+}
+
+#[cfg(all(test, feature = "containers"))]
+mod tests {
+    use astarte_device_sdk::{AstarteData, Value};
+    use edgehog_containers::{
+        requests::{
+            ContainerRequest,
+            image_policy::ImagePolicy,
+            public_key::{self, PublicKey},
+        },
+        util::Sha256Digest,
+    };
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn should_parse_image_policy_runtime_event() {
+        let repository_id = Sha256Digest::hash(b"quay.io/my-org");
+        let raw_event = DeviceEvent {
+            interface: ImagePolicy::INTERFACE.to_string(),
+            path: format!("/policy/{repository_id}/type"),
+            data: Value::Property(Some(AstarteData::String("Reject".to_string()))),
+        };
+        let expected_policy = ImagePolicy::from_event(raw_event.clone()).unwrap();
+
+        let runtime_event = RuntimeEvent::from_event(raw_event).unwrap();
+
+        assert_eq!(
+            runtime_event,
+            RuntimeEvent::Container(Box::new(ContainerRequest::ImagePolicy(expected_policy)))
+        );
+    }
+
+    #[test]
+    fn should_parse_unset_image_policy_runtime_event() {
+        let repository_id = Sha256Digest::hash(b"quay.io/my-org");
+        let raw_event = DeviceEvent {
+            interface: ImagePolicy::INTERFACE.to_string(),
+            path: format!("/policy/{repository_id}/repository"),
+            data: Value::Property(None),
+        };
+        let expected_policy = ImagePolicy::from_event(raw_event.clone()).unwrap();
+
+        let runtime_event = RuntimeEvent::from_event(raw_event).unwrap();
+
+        assert_eq!(
+            runtime_event,
+            RuntimeEvent::Container(Box::new(ContainerRequest::ImagePolicy(expected_policy)))
+        );
+    }
+
+    #[test]
+    fn should_parse_public_key_runtime_event() {
+        let raw_key = vec![0x30, 0x82];
+        let key_id = Sha256Digest::hash(&raw_key);
+        let raw_event = DeviceEvent {
+            interface: public_key::INTERFACE.to_string(),
+            path: format!("/image/signing/{key_id}"),
+            data: Value::Property(Some(AstarteData::BinaryBlob(raw_key))),
+        };
+        let expected_key = PublicKey::from_event(raw_event.clone()).unwrap();
+
+        let runtime_event = RuntimeEvent::from_event(raw_event).unwrap();
+
+        assert_eq!(
+            runtime_event,
+            RuntimeEvent::Container(Box::new(ContainerRequest::PublicKey(expected_key)))
+        );
+    }
+
+    #[test]
+    fn should_parse_unset_public_key_runtime_event() {
+        let key_id = Sha256Digest::hash(b"some-key");
+        let raw_event = DeviceEvent {
+            interface: public_key::INTERFACE.to_string(),
+            path: format!("/image/signing/{key_id}"),
+            data: Value::Property(None),
+        };
+        let expected_key = PublicKey::from_event(raw_event.clone()).unwrap();
+
+        let runtime_event = RuntimeEvent::from_event(raw_event).unwrap();
+
+        assert_eq!(
+            runtime_event,
+            RuntimeEvent::Container(Box::new(ContainerRequest::PublicKey(expected_key)))
+        );
     }
 }

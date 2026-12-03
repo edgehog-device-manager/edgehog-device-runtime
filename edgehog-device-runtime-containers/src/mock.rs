@@ -36,7 +36,7 @@ use bollard::query_parameters::{
     InspectImageOptions, InspectNetworkOptions, ListContainersOptions, ListImagesOptions,
     ListNetworksOptions, ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions,
     RemoveVolumeOptions, StartContainerOptions, StatsOptions, StopContainerOptions,
-    WaitContainerOptions,
+    TagImageOptions, WaitContainerOptions,
 };
 use bollard::service::{ContainerSummary, ImageDeleteResponseItem};
 use futures::Stream;
@@ -101,6 +101,11 @@ pub trait DockerTrait: Sized {
         image_name: &str,
         options: Option<InspectImageOptions>,
     ) -> Result<ImageInspect, Error>;
+    async fn tag_image(
+        &self,
+        image_name: &str,
+        options: Option<TagImageOptions>,
+    ) -> Result<(), Error>;
     fn wait_container(
         &self,
         container_name: &str,
@@ -198,6 +203,11 @@ mock! {
             image_name: &str,
             options: Option<InspectImageOptions>,
         ) -> Result<ImageInspect, Error>;
+        async fn tag_image(
+            &self,
+            image_name: &str,
+            options: Option<TagImageOptions>,
+        ) -> Result<(), Error>;
         fn wait_container(
             &self,
             container_name: &str,
