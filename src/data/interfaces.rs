@@ -350,6 +350,8 @@ fn add_file_transfer<C, S>(
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.storage.DeleteFile.json");
     const STORAGE_FILE: &str =
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.storage.File.json");
+    const STORAGE_MOVE_FILE: &str =
+        include_str!("../../deps/interfaces/io.edgehog.devicemanager.storage.MoveFile.json");
     const STORAGE_RESPONSE: &str =
         include_str!("../../deps/interfaces/io.edgehog.devicemanager.storage.Response.json");
 
@@ -362,6 +364,7 @@ fn add_file_transfer<C, S>(
             .interface_str(FILE_TRANSFER_SERVER_TO_DEVICE)?
             .interface_str(STORAGE_DELETE_FILE)?
             .interface_str(STORAGE_FILE)?
+            .interface_str(STORAGE_MOVE_FILE)?
             .interface_str(STORAGE_RESPONSE)?;
     }
 

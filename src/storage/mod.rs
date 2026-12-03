@@ -16,26 +16,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{path::Path, sync::Arc};
+use std::fmt::Display;
+use std::path::Path;
+use std::sync::Arc;
 
-use astarte_device_sdk::Client;
+use astarte_device_sdk::{Client, prelude::PropAccess};
 use edgehog_store::models::job::{Job, job_type::JobType, status::JobStatus};
-use eyre::{Context, eyre};
-use tokio::sync::Notify;
+use eyre::{Context, OptionExt, eyre};
+use tokio::{io::AsyncWriteExt, sync::Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument};
 
-use crate::{
-    controller::actor::Persisted,
-    file_transfer::{
-        config::FileTransferArgs, file_system::store::FileStorage, interface::file::StoredFile,
-    },
-    jobs::Queue,
-    storage::{
-        interface::FileStorageResponse,
-        request::{CleanUp, FileStorageId},
-    },
-};
+use crate::controller::actor::Persisted;
+use crate::file_transfer::config::FileTransferArgs;
+use crate::file_transfer::file_system::store::FileStorage;
+use crate::file_transfer::interface::file::StoredFile;
+use crate::jobs::Queue;
+use crate::storage::interface::FileStorageResponse;
+use crate::storage::request::{CleanUp, FileStorageId};
 
 pub(crate) mod interface;
 pub(crate) mod request;
@@ -60,7 +58,7 @@ impl<C> Persisted for Receiver<C>
 where
     C: Client + Send + Sync + 'static,
 {
-    type Msg = interface::DeleteFile;
+    type Msg = interface::StorageRequest;
 
     fn task() -> &'static str {
         "storage"
@@ -79,13 +77,28 @@ where
     }
 
     async fn validate_job(&mut self, msg: &Self::Msg) -> eyre::Result<Job> {
-        let delete = request::Delete::try_from(msg)?;
+        match msg {
+            interface::StorageRequest::Delete(delete_file) => {
+                let delete = request::Delete::try_from(delete_file)?;
 
-        Job::try_from(delete)
+                info!("file delete received");
+
+                Job::try_from(delete)
+            }
+            interface::StorageRequest::Move(move_file) => {
+                let mv = request::Move::try_from(move_file)?;
+
+                info!("file move received");
+
+                Job::try_from(mv)
+            }
+        }
     }
 
     async fn fail_job(&mut self, msg: &Self::Msg, report: eyre::Report) {
-        let send = FileStorageResponse::validation_error(&msg.id, Self::Msg::RESPONSE_TYPE, report)
+        let (id, ty) = msg.resp_id();
+
+        let send = FileStorageResponse::validation_error(id, ty, report)
             .send(&mut self.device)
             .await;
 
@@ -95,7 +108,9 @@ where
     }
 
     async fn handle_backpressure(&mut self, msg: &Self::Msg) {
-        let send = FileStorageResponse::busy_error(&msg.id, Self::Msg::RESPONSE_TYPE)
+        let (id, ty) = msg.resp_id();
+
+        let send = FileStorageResponse::busy_error(id, ty)
             .send(&mut self.device)
             .await;
 
@@ -129,16 +144,20 @@ impl<C> StorageTask<C> {
     }
 
     #[instrument(skip_all)]
-    pub(crate) async fn run(mut self, cancel: CancellationToken) -> eyre::Result<()>
+    pub(crate) async fn run(
+        mut self,
+        ready: tokio::sync::oneshot::Sender<()>,
+        cancel: CancellationToken,
+    ) -> eyre::Result<()>
     where
-        C: Client + Send + Sync + 'static,
+        C: Client + PropAccess + Send + Sync + 'static,
     {
-        loop {
-            self.jobs(&cancel).await?;
+        self.jobs(&cancel).await?;
 
-            if !self.wait_next(&cancel).await? {
-                break;
-            }
+        let _ = ready.send(());
+
+        while self.wait_next(&cancel).await? {
+            self.jobs(&cancel).await?;
         }
 
         Ok(())
@@ -154,7 +173,7 @@ impl<C> StorageTask<C> {
 
         if self
             .queue
-            .contains(JobType::FileStorage, StorageJobTag::Delete.into())
+            .contains_unscheduled(JobType::FileStorage)
             .await?
         {
             return Ok(true);
@@ -191,15 +210,17 @@ impl<C> StorageTask<C> {
     #[instrument(skip_all)]
     async fn jobs(&mut self, cancel: &CancellationToken) -> eyre::Result<()>
     where
-        C: Client + Send + Sync + 'static,
+        C: Client + PropAccess + Send + Sync + 'static,
     {
         while !cancel.is_cancelled()
             && let Some(job) = self
                 .queue
-                .next_job_tag(JobType::FileStorage, StorageJobTag::Delete.into())
+                .next_unscheduled_job(JobType::FileStorage)
                 .await?
         {
-            self.handle(job).await?;
+            if let Err(error) = self.handle(job).await {
+                error!(error = format!("{error:#}"), "couldn't handle storage job");
+            }
         }
 
         while !cancel.is_cancelled()
@@ -215,15 +236,18 @@ impl<C> StorageTask<C> {
 
     async fn handle(&mut self, job: Job) -> eyre::Result<()>
     where
-        C: Client + Send + Sync + 'static,
+        C: Client + PropAccess + Send + Sync + 'static,
     {
-        let delete = request::Delete::try_from(&job)?;
-        let store = delete.id();
+        let job = request::StorageJob::try_from(&job)?;
+        let store = job.id();
 
-        let result = self.delete(delete).await;
+        let result = match job {
+            request::StorageJob::Delete(delete) => self.delete(delete).await,
+            request::StorageJob::Move(mv) => self.move_file(mv).await,
+        };
 
         match result {
-            Ok(_) => self.job_done(store).await,
+            Ok(()) => self.job_done(store).await,
             Err(error) => {
                 error!(
                     error = format!("{error:#}"),
@@ -233,6 +257,184 @@ impl<C> StorageTask<C> {
                 self.job_error(store, error).await
             }
         }
+    }
+
+    #[instrument(skip_all, fields(id = %job.id, source = %job.source, destination = %job.destination))]
+    async fn move_file(&mut self, job: request::Move) -> eyre::Result<()>
+    where
+        C: Client + PropAccess + Send + Sync + 'static,
+    {
+        let src_stored = StoredFile::fetch(&self.device, &job.source.to_string())
+            .await
+            .wrap_err("couldn't fetch source file properties")?;
+
+        let dst_path = StoredFile::fetch_path(&self.device, &job.destination.to_string())
+            .await
+            .wrap_err("couldn't fetch destination file path")?;
+
+        let src_path = src_stored.path();
+
+        eyre::ensure!(
+            src_path != dst_path
+                && !src_path.starts_with(&dst_path)
+                && !dst_path.starts_with(src_path),
+            "source path {} and destination path {} must not be equal or nested",
+            src_path.display(),
+            dst_path.display()
+        );
+
+        let src_type = Self::classify_entry(src_path)
+            .await
+            .wrap_err("invalid source path")?;
+        let dst_type = Self::classify_entry(&dst_path)
+            .await
+            .wrap_err("invalid destination path")?;
+
+        eyre::ensure!(
+            src_type == dst_type,
+            "cannot move {src_type} ({}) to {dst_type} ({})",
+            src_path.display(),
+            dst_path.display()
+        );
+
+        match src_type {
+            MovedEntryType::File => {
+                Self::cp_file_contents(src_path, &dst_path).await?;
+            }
+            MovedEntryType::Directory => {
+                Self::clear_dir_contents(&dst_path).await?;
+
+                Self::copy_dir_contents(src_path, &dst_path).await?;
+            }
+        }
+
+        info!("files moved");
+
+        StoredFile::from_parts(job.destination.to_string(), dst_path, src_stored.size())
+            .send(&mut self.device)
+            .await
+            .wrap_err("couldn't send destination file properties to astarte")?;
+
+        let parent = src_path
+            .parent()
+            .ok_or_eyre("couldn't get src parent directory")?;
+
+        tokio::fs::remove_dir_all(parent)
+            .await
+            .wrap_err("couldn't cleanup source dir")?;
+
+        info!("cleaned up the content");
+
+        StoredFile::try_unset(&job.source, &mut self.device)
+            .await
+            .wrap_err("couldn't unset source file properties on astarte")?;
+
+        Ok(())
+    }
+
+    /// Classifies an on-disk path as a regular file or directory without following symlinks.
+    async fn classify_entry(path: &Path) -> eyre::Result<MovedEntryType> {
+        let meta = tokio::fs::symlink_metadata(path)
+            .await
+            .wrap_err_with(|| format!("couldn't inspect path {}", path.display()))?;
+        let file_type = meta.file_type();
+
+        if file_type.is_file() {
+            Ok(MovedEntryType::File)
+        } else if file_type.is_dir() {
+            Ok(MovedEntryType::Directory)
+        } else {
+            Err(eyre!("unsupported file type at {}", path.display()))
+        }
+    }
+
+    /// Copies `src_path` into `dst_path` (truncating `dst_path` in place), then deletes `src_path`.
+    #[instrument(skip_all)]
+    async fn cp_file_contents(src_path: &Path, dst_path: &Path) -> eyre::Result<()> {
+        let mut src_file = tokio::fs::File::open(src_path)
+            .await
+            .wrap_err_with(|| format!("couldn't open source file {}", src_path.display()))?;
+
+        let mut dst_file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dst_path)
+            .await
+            .wrap_err_with(|| format!("couldn't open destination file {}", dst_path.display()))?;
+
+        tokio::io::copy(&mut src_file, &mut dst_file)
+            .await
+            .wrap_err("couldn't copy source file contents to destination")?;
+
+        dst_file
+            .flush()
+            .await
+            .wrap_err("couldn't flush destination file")?;
+        dst_file
+            .sync_all()
+            .await
+            .wrap_err("couldn't sync destination file")?;
+
+        Ok(())
+    }
+
+    /// Removes all entries inside `dir` while keeping `dir` itself intact.
+    async fn clear_dir_contents(dir: &Path) -> eyre::Result<()> {
+        let mut entries = tokio::fs::read_dir(dir)
+            .await
+            .wrap_err_with(|| format!("couldn't read destination directory {}", dir.display()))?;
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .wrap_err("couldn't read destination directory entry")?
+        {
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .await
+                .wrap_err_with(|| format!("couldn't read file type for {}", path.display()))?;
+
+            if file_type.is_dir() {
+                tokio::fs::remove_dir_all(&path)
+                    .await
+                    .wrap_err_with(|| format!("couldn't remove directory {}", path.display()))?;
+            } else {
+                tokio::fs::remove_file(&path)
+                    .await
+                    .wrap_err_with(|| format!("couldn't remove file {}", path.display()))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Moves all direct entries inside `src_dir` into `dst_dir`.
+    async fn copy_dir_contents(src_dir: &Path, dst_dir: &Path) -> eyre::Result<()> {
+        let mut entries = tokio::fs::read_dir(src_dir)
+            .await
+            .wrap_err_with(|| format!("couldn't read source directory {}", src_dir.display()))?;
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .wrap_err("couldn't read source directory entry")?
+        {
+            let src_entry = entry.path();
+            let dst_entry = dst_dir.join(entry.file_name());
+
+            tokio::fs::copy(&src_entry, &dst_entry)
+                .await
+                .wrap_err_with(|| {
+                    format!(
+                        "couldn't move {} to {}",
+                        src_entry.display(),
+                        dst_entry.display()
+                    )
+                })?;
+        }
+
+        Ok(())
     }
 
     async fn cleanup(&mut self, job: CleanUp<'_>) -> eyre::Result<()>
@@ -287,17 +489,17 @@ impl<C> StorageTask<C> {
     {
         let tag = StorageJobTag::from(store.ty);
 
-        self.queue
-            .update(&store.id, JobType::FileStorage, tag.into(), JobStatus::Done)
-            .await
-            .wrap_err("couldn't update job status")?;
-
         info!("job success");
 
         FileStorageResponse::success(store.clone())
             .send(&mut self.device)
             .await
             .wrap_err("couldn't send response to astarte")?;
+
+        self.queue
+            .update(&store.id, JobType::FileStorage, tag.into(), JobStatus::Done)
+            .await
+            .wrap_err("couldn't update job status")?;
 
         self.queue
             .delete(&store.id, JobType::FileStorage, tag.into())
@@ -338,11 +540,12 @@ impl<C> StorageTask<C> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StorageJobTag {
     CleanUp = 0,
     Delete = 1,
+    Move = 2,
 }
 
 impl From<StorageJobTag> for i32 {
@@ -358,7 +561,24 @@ impl TryFrom<i32> for StorageJobTag {
         match value {
             0 => Ok(StorageJobTag::CleanUp),
             1 => Ok(StorageJobTag::Delete),
+            2 => Ok(StorageJobTag::Move),
             _ => Err(eyre!("unrecognize file transfer job tag {value}")),
+        }
+    }
+}
+
+/// Entry type of a moved storage target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MovedEntryType {
+    File,
+    Directory,
+}
+
+impl Display for MovedEntryType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MovedEntryType::File => write!(f, "File"),
+            MovedEntryType::Directory => write!(f, "Directory"),
         }
     }
 }
@@ -387,6 +607,7 @@ mod tests {
     #[rstest]
     #[case(StorageJobTag::CleanUp)]
     #[case(StorageJobTag::Delete)]
+    #[case(StorageJobTag::Move)]
     fn job_tag_roundtrip(#[context] ctx: Context, #[case] value: StorageJobTag) {
         let buf = i32::from(value);
 
@@ -475,5 +696,760 @@ mod tests {
         storage.handle(delete).await.unwrap();
 
         assert!(!tokio::fs::try_exists(file_path).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_move_job() {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = TempDir::with_prefix("move_job").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = mockall::Sequence::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let src_file = src_dir.join("new.txt");
+        let dst_dir = store_dir.join(dst_id.to_string());
+        let dst_file = dst_dir.join("existing.txt");
+
+        let src_file_str = src_file.to_string_lossy().to_string();
+        let dst_file_str = dst_file.to_string_lossy().to_string();
+        let dst_file_prop_str = dst_file_str.clone();
+        let size = 12i64;
+
+        device
+            .expect_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(src_file_str.clone()))));
+
+        device
+            .expect_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/sizeBytes")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::LongInteger(size))));
+
+        device
+            .expect_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(dst_file_prop_str.clone()))));
+
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+                predicate::eq(AstarteData::String(dst_file_str)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/sizeBytes")),
+                predicate::eq(AstarteData::LongInteger(size)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/sizeBytes")),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_send_object()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    obj.get("id") == Some(&AstarteData::String(request_id.to_string()))
+                        && obj.get("code") == Some(&AstarteData::Integer(0))
+                        && obj.get("type")
+                            == Some(&AstarteData::String(ActionType::Move.to_string()))
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::write(&src_file, b"ciaociaociao").await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+        tokio::fs::write(&dst_file, b"much longer previous file content to truncate")
+            .await
+            .unwrap();
+
+        #[cfg(unix)]
+        let dst_ino_before = tokio::fs::metadata(&dst_file).await.unwrap().ino();
+
+        let mv = request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        };
+        storage.queue.insert(mv).await.unwrap();
+
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&src_dir).await.unwrap());
+        assert_eq!(
+            tokio::fs::read_to_string(&dst_file).await.unwrap(),
+            "ciaociaociao"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            tokio::fs::metadata(&dst_file).await.unwrap().ino(),
+            dst_ino_before
+        );
+        assert!(
+            storage
+                .queue
+                .fetch_job(
+                    &request_id,
+                    JobType::FileStorage,
+                    StorageJobTag::Move.into()
+                )
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_move_job_tar_directory() {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = TempDir::with_prefix("move_tar_job").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let dst_dir = store_dir.join(dst_id.to_string());
+
+        let src_dir_str = src_dir.to_string_lossy().to_string();
+        let dst_dir_str = dst_dir.to_string_lossy().to_string();
+        let dst_dir_prop_str = dst_dir_str.clone();
+        let size = 64i64;
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(src_dir_str.clone()))));
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/sizeBytes")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::LongInteger(size))));
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(dst_dir_prop_str.clone()))));
+
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+                predicate::eq(AstarteData::String(dst_dir_str)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/sizeBytes")),
+                predicate::eq(AstarteData::LongInteger(size)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_unset_property()
+            .times(2)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::function(move |path: &str| path.starts_with(&format!("/{src_id}"))),
+            )
+            .returning(|_, _| Ok(()));
+
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    obj.get("id") == Some(&AstarteData::String(request_id.to_string()))
+                        && obj.get("code") == Some(&AstarteData::Integer(0))
+                        && obj.get("type")
+                            == Some(&AstarteData::String(ActionType::Move.to_string()))
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        tokio::fs::create_dir_all(src_dir.join("nested"))
+            .await
+            .unwrap();
+        tokio::fs::write(src_dir.join("nested/file.txt"), b"tar content")
+            .await
+            .unwrap();
+
+        tokio::fs::create_dir_all(dst_dir.join("old_dir"))
+            .await
+            .unwrap();
+        tokio::fs::write(dst_dir.join("stale.txt"), b"old content")
+            .await
+            .unwrap();
+        tokio::fs::write(dst_dir.join("old_dir/old.txt"), b"old nested")
+            .await
+            .unwrap();
+
+        #[cfg(unix)]
+        let dst_ino_before = tokio::fs::metadata(&dst_dir).await.unwrap().ino();
+
+        let mv = request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        };
+        storage.queue.insert(mv).await.unwrap();
+
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&src_dir).await.unwrap());
+        assert!(
+            !tokio::fs::try_exists(dst_dir.join("stale.txt"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !tokio::fs::try_exists(dst_dir.join("old_dir"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(dst_dir.join("nested/file.txt"))
+                .await
+                .unwrap(),
+            "tar content"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            tokio::fs::metadata(&dst_dir).await.unwrap().ino(),
+            dst_ino_before
+        );
+    }
+
+    #[rstest]
+    #[case(true)]
+    #[case(false)]
+    #[tokio::test]
+    async fn test_move_job_mismatched_types(#[case] file_to_dir: bool) {
+        let dir = TempDir::with_prefix("move_mismatch").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let dst_dir = store_dir.join(dst_id.to_string());
+
+        let (src_path, dst_path) = if file_to_dir {
+            (src_dir.join("file.txt"), dst_dir.clone())
+        } else {
+            (src_dir.clone(), dst_dir.join("file.txt"))
+        };
+
+        let src_path_str = src_path.to_string_lossy().to_string();
+        let dst_path_str = dst_path.to_string_lossy().to_string();
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(src_path_str.clone()))));
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/sizeBytes")),
+            )
+            .returning(|_, _| Ok(Some(AstarteData::LongInteger(11))));
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(dst_path_str.clone()))));
+        device.expect_set_property().never();
+        device.expect_unset_property().never();
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    let id_ok = obj.get("id") == Some(&AstarteData::String(request_id.to_string()));
+                    let code_err =
+                        matches!(obj.get("code"), Some(AstarteData::Integer(c)) if *c != 0);
+                    let type_ok =
+                        obj.get("type") == Some(&AstarteData::String(ActionType::Move.to_string()));
+
+                    id_ok && code_err && type_ok
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        if file_to_dir {
+            tokio::fs::create_dir_all(&src_dir).await.unwrap();
+            tokio::fs::write(&src_path, b"new payload").await.unwrap();
+            tokio::fs::create_dir_all(&dst_path).await.unwrap();
+            tokio::fs::write(dst_path.join("keep.txt"), b"keep")
+                .await
+                .unwrap();
+        } else {
+            tokio::fs::create_dir_all(&src_path).await.unwrap();
+            tokio::fs::write(src_path.join("src.txt"), b"src")
+                .await
+                .unwrap();
+            tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+            tokio::fs::write(&dst_path, b"keep").await.unwrap();
+        }
+
+        let mv = request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        };
+        storage.queue.insert(mv).await.unwrap();
+
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        if file_to_dir {
+            assert_eq!(
+                tokio::fs::read_to_string(&src_path).await.unwrap(),
+                "new payload"
+            );
+            assert_eq!(
+                tokio::fs::read_to_string(dst_path.join("keep.txt"))
+                    .await
+                    .unwrap(),
+                "keep"
+            );
+        } else {
+            assert_eq!(
+                tokio::fs::read_to_string(src_path.join("src.txt"))
+                    .await
+                    .unwrap(),
+                "src"
+            );
+            assert_eq!(tokio::fs::read_to_string(&dst_path).await.unwrap(), "keep");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_move_job_missing_destination() {
+        let dir = TempDir::with_prefix("move_missing_dst").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let src_file = src_dir.join("file.txt");
+        let src_file_str = src_file.to_string_lossy().to_string();
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(move |_, _| Ok(Some(AstarteData::String(src_file_str.clone()))));
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/sizeBytes")),
+            )
+            .returning(|_, _| Ok(Some(AstarteData::LongInteger(7))));
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+            )
+            .returning(|_, _| Ok(None));
+        device.expect_set_property().never();
+        device.expect_unset_property().never();
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    let id_ok = obj.get("id") == Some(&AstarteData::String(request_id.to_string()));
+                    let code_err =
+                        matches!(obj.get("code"), Some(AstarteData::Integer(c)) if *c != 0);
+                    let type_ok =
+                        obj.get("type") == Some(&AstarteData::String(ActionType::Move.to_string()));
+
+                    id_ok && code_err && type_ok
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::write(&src_file, b"payload").await.unwrap();
+
+        let mv = request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        };
+        storage.queue.insert(mv).await.unwrap();
+
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert_eq!(
+            tokio::fs::read_to_string(&src_file).await.unwrap(),
+            "payload"
+        );
+        assert!(
+            storage
+                .queue
+                .fetch_job(
+                    &request_id,
+                    JobType::FileStorage,
+                    StorageJobTag::Move.into()
+                )
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_move_job_restart_recovery() {
+        let dir = TempDir::with_prefix("move_recovery").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let dst_dir = store_dir.join(dst_id.to_string());
+        let dst_file = dst_dir.join("test.txt");
+        let dst_file_str = dst_file.to_string_lossy().to_string();
+
+        // Source was already moved to destination before crash, so property() must NOT be called.
+        device.expect_property().never();
+
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+                predicate::eq(AstarteData::String(dst_file_str)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/sizeBytes")),
+                predicate::eq(AstarteData::LongInteger(9)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_unset_property()
+            .times(2)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::function(move |path: &str| path.starts_with(&format!("/{src_id}"))),
+            )
+            .returning(|_, _| Ok(()));
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    obj.get("id") == Some(&AstarteData::String(request_id.to_string()))
+                        && obj.get("code") == Some(&AstarteData::Integer(0))
+                        && obj.get("type")
+                            == Some(&AstarteData::String(ActionType::Move.to_string()))
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+        tokio::fs::write(&dst_file, b"recovered").await.unwrap();
+
+        let mut job = Job::try_from(request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        })
+        .unwrap();
+        job.status = JobStatus::InProgress;
+        storage.queue.insert_job(job).await.unwrap();
+
+        storage.queue.init().await.unwrap();
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&src_dir).await.unwrap());
+        assert!(
+            storage
+                .queue
+                .fetch_job(
+                    &request_id,
+                    JobType::FileStorage,
+                    StorageJobTag::Move.into()
+                )
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_move_job_directory_partial_restart_recovery() {
+        let dir = TempDir::with_prefix("move_dir_partial_recovery").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        let store_dir = dir.path().join("file-store");
+        let src_dir = store_dir.join(src_id.to_string());
+        let dst_dir = store_dir.join(dst_id.to_string());
+        let dst_dir_str = dst_dir.to_string_lossy().to_string();
+
+        // MovedFile was already persisted before crash, so property() must NOT be called.
+        device.expect_property().never();
+
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/pathOnDevice")),
+                predicate::eq(AstarteData::String(dst_dir_str)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{dst_id}/sizeBytes")),
+                predicate::eq(AstarteData::LongInteger(20)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_unset_property()
+            .times(2)
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::function(move |path: &str| path.starts_with(&format!("/{src_id}"))),
+            )
+            .returning(|_, _| Ok(()));
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    obj.get("id") == Some(&AstarteData::String(request_id.to_string()))
+                        && obj.get("code") == Some(&AstarteData::Integer(0))
+                        && obj.get("type")
+                            == Some(&AstarteData::String(ActionType::Move.to_string()))
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::write(src_dir.join("remaining.txt"), b"from src")
+            .await
+            .unwrap();
+
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+        tokio::fs::write(dst_dir.join("already_moved.txt"), b"from dst")
+            .await
+            .unwrap();
+
+        let mut job = Job::try_from(request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        })
+        .unwrap();
+        job.status = JobStatus::InProgress;
+        storage.queue.insert_job(job).await.unwrap();
+
+        storage.queue.init().await.unwrap();
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&src_dir).await.unwrap());
+        assert_eq!(
+            tokio::fs::read_to_string(dst_dir.join("already_moved.txt"))
+                .await
+                .unwrap(),
+            "from dst"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(dst_dir.join("remaining.txt"))
+                .await
+                .unwrap(),
+            "from src"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_move_job_missing_source() {
+        let dir = TempDir::with_prefix("move_missing_source").unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let request_id = Uuid::new_v4();
+        let src_id = Uuid::new_v4();
+        let dst_id = Uuid::new_v4();
+
+        device
+            .expect_property()
+            .with(
+                predicate::eq(StoredFile::INTERFACE),
+                predicate::eq(format!("/{src_id}/pathOnDevice")),
+            )
+            .returning(|_, _| Ok(None));
+
+        device
+            .expect_send_object()
+            .once()
+            .with(
+                predicate::eq("io.edgehog.devicemanager.storage.Response"),
+                predicate::eq("/request"),
+                predicate::function(move |obj: &AstarteObject| {
+                    let id_ok = obj.get("id") == Some(&AstarteData::String(request_id.to_string()));
+                    let code_err =
+                        matches!(obj.get("code"), Some(AstarteData::Integer(c)) if *c != 0);
+                    let type_ok =
+                        obj.get("type") == Some(&AstarteData::String(ActionType::Move.to_string()));
+
+                    id_ok && code_err && type_ok
+                }),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let mut storage = mk_storage(dir.path(), device).await;
+
+        let mv = request::Move {
+            id: request_id,
+            source: src_id,
+            destination: dst_id,
+            force: false,
+        };
+        storage.queue.insert(mv).await.unwrap();
+
+        storage.jobs(&CancellationToken::new()).await.unwrap();
+
+        assert!(
+            storage
+                .queue
+                .fetch_job(
+                    &request_id,
+                    JobType::FileStorage,
+                    StorageJobTag::Move.into()
+                )
+                .await
+                .is_none()
+        );
     }
 }
