@@ -23,6 +23,8 @@ use clap::Parser;
 use eyre::{OptionExt, WrapErr, eyre};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+#[cfg(all(feature ="systemd",target_os = "linux"))]
+use edgehog_device_runtime::systemd_wrapper;
 use tracing::instrument;
 use tracing::level_filters::LevelFilter;
 use tracing::{debug, error, info, trace, warn};
@@ -74,6 +76,9 @@ async fn main() -> eyre::Result<()> {
 
     let mut tasks = JoinSet::new();
     let cancel = CancellationToken::new();
+
+    #[cfg(all(feature = "systemd",target_os = "linux"))]
+    systemd_wrapper::systemd_spawn_watchdog(&mut tasks, &cancel);
 
     match &options.astarte_library {
         AstarteLibrary::AstarteDeviceSdk => {
@@ -257,6 +262,9 @@ where
         }
 
         info!("cancelling tasks");
+        
+        #[cfg(all(feature = "systemd", target_os = "linux"))]
+        systemd_wrapper::systemd_notify_stopping_status("Shutting down");
 
         cancel.cancel();
 
