@@ -44,6 +44,7 @@ pub(crate) mod deployment;
 pub(crate) mod env_file;
 pub(crate) mod file_bind;
 pub(crate) mod image;
+pub(crate) mod image_policy;
 pub(crate) mod network;
 pub(crate) mod volume;
 
@@ -75,17 +76,19 @@ pub(crate) trait DatastreamEvent:
         Self::new(status, message, add_info)
     }
 
-    async fn send<D>(self, id: &Uuid, device: &mut D)
+    async fn send<D, I>(self, id: &I, device: &mut D)
     where
         D: Client + Sync + 'static,
+        I: std::fmt::Display + ?Sized,
     {
         self.send_with_timestamp(id, device, None).await
     }
 
     #[instrument(skip_all, fields(%id))]
-    async fn send_with_timestamp<D>(self, id: &Uuid, device: &mut D, ts: Option<DateTime<Utc>>)
+    async fn send_with_timestamp<D, I>(self, id: &I, device: &mut D, ts: Option<DateTime<Utc>>)
     where
         D: Client + Sync + 'static,
+        I: std::fmt::Display + ?Sized,
     {
         let data: AstarteObject = match self.try_into() {
             Ok(data) => data,
@@ -290,5 +293,67 @@ where
         self.refresh(Id::new(ResourceType::Network, id)).await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::fmt::Display;
+
+    use astarte_device_sdk::AstarteData;
+    use astarte_device_sdk::pairing::api::PairingApi;
+    use astarte_device_sdk::store::SqliteStore;
+    use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk_mock::MockDeviceClient;
+    use astarte_device_sdk_mock::mockall::Sequence;
+    use mockall::predicate;
+
+    use super::*;
+
+    pub(crate) fn expect_event_send<E>(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &impl Display,
+        event: E,
+    ) where
+        E: DatastreamEvent,
+    {
+        let obj: AstarteObject = event.try_into().unwrap();
+
+        client
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(seq)
+            .with(
+                predicate::eq(E::INTERFACE),
+                predicate::eq(format!("/{id}")),
+                predicate::eq(obj),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+    }
+
+    pub(crate) fn expect_event_status<E>(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &impl Display,
+        status: E::Status,
+    ) where
+        E: DatastreamEvent,
+        E::Status: Into<AstarteData>,
+    {
+        let exp_endpoint = format!("/{id}");
+        let exp_status: AstarteData = status.into();
+
+        client
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(seq)
+            .withf(move |interface, path, data, _| {
+                interface == E::INTERFACE
+                    && path == exp_endpoint
+                    && data.get("status") == Some(&exp_status)
+            })
+            .returning(|_, _, _, _| Ok(()));
     }
 }
