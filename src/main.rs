@@ -20,6 +20,8 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use clap::Parser;
+#[cfg(all(feature = "systemd", target_os = "linux"))]
+use edgehog_device_runtime::systemd_wrapper;
 use eyre::{OptionExt, WrapErr, eyre};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -74,6 +76,9 @@ async fn main() -> eyre::Result<()> {
 
     let mut tasks = JoinSet::new();
     let cancel = CancellationToken::new();
+
+    #[cfg(all(feature = "systemd", target_os = "linux"))]
+    systemd_wrapper::systemd_spawn_watchdog(&mut tasks, &cancel);
 
     match &options.astarte_library {
         AstarteLibrary::AstarteDeviceSdk => {
@@ -257,6 +262,9 @@ where
         }
 
         info!("cancelling tasks");
+
+        #[cfg(all(feature = "systemd", target_os = "linux"))]
+        systemd_wrapper::systemd_notify_stopping_status("Shutting down");
 
         cancel.cancel();
 
