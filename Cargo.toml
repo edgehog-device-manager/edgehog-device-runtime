@@ -172,7 +172,7 @@ url.workspace = true
 uuid = { workspace = true, features = ["serde", "v4", "v5"] }
 walkdir.workspace = true
 wifiscanner = { workspace = true, optional = true }
-zbus = { workspace = true, default-features = false, features = ["tokio"], optional = true }
+zbus = { workspace = true, default-features = false, features = ["tokio", "p2p"], optional = true }
 
 [dependencies.reqwest]
 workspace = true

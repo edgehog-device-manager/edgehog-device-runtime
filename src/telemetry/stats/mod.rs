@@ -34,7 +34,7 @@ pub(crate) mod battery_status;
 pub(crate) mod container;
 pub(crate) mod storage_usage;
 pub(crate) mod system_status;
-#[cfg(feature = "wifiscanner")]
+#[cfg(any(feature = "wifiscanner", all(feature = "zbus", target_os = "linux")))]
 pub(crate) mod wifi_scan;
 
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +53,7 @@ where
 
     StorageUsage::default().send(client).await;
 
-    #[cfg(feature = "wifiscanner")]
+    #[cfg(any(feature = "wifiscanner", all(feature = "zbus", target_os = "linux")))]
     self::wifi_scan::WifiScan::default().send(client).await;
 }
 
@@ -188,6 +188,10 @@ mod tests {
             (
                 "io.edgehog.devicemanager.BatteryStatus",
                 TelemetryInterface::BatteryStatus,
+            ),
+            (
+                "io.edgehog.devicemanager.WiFiScanResults",
+                TelemetryInterface::WiFiScanResults,
             ),
             (
                 "io.edgehog.devicemanager.apps.stats.ContainerBlkio",

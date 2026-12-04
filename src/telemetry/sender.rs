@@ -116,12 +116,12 @@ impl<C> Task<C> {
             }
             TelemetryInterface::WiFiScanResults => {
                 cfg_if::cfg_if! {
-                    if #[cfg(feature = "wifiscanner")] {
+                    if #[cfg(any(feature = "wifiscanner", all(feature = "zbus", target_os = "linux")))] {
                         let telemetry = super::stats::wifi_scan::WifiScan::default();
 
                         task.run(telemetry).await;
                     } else {
-                        tracing::warn!("the wifi scan telemetry interface is not supported because the wifiscanner feature is missing")
+                        tracing::warn!("the wifi scan telemetry interface is not supported because both the zbus and wifiscanner features are missing")
                     }
                 }
             }
