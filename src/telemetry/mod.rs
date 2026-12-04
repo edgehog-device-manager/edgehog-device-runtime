@@ -672,6 +672,17 @@ pub(crate) mod tests {
                 .returning(|_, _, _, _| Ok(()));
 
             client
+                .expect_send_object_with_timestamp()
+                .times(..)
+                .with(
+                    predicate::eq("io.edgehog.devicemanager.WiFiScanResults"),
+                    predicate::eq("/ap"),
+                    predicate::always(),
+                    predicate::always(),
+                )
+                .returning(|_, _, _, _| Ok(()));
+
+            client
                 .expect_set_property()
                 .times(..)
                 .with(

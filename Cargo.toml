@@ -204,7 +204,7 @@ procfs.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 systemd = { workspace = true, optional = true }
 udev = { workspace = true, optional = true }
-zbus = { workspace = true, default-features = false, features = ["tokio"], optional = true }
+zbus = { workspace = true, default-features = false, features = ["tokio", "p2p"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"], optional = true }
