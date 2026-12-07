@@ -25,6 +25,94 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.13.3...v0.14.0) - 2026-12-07
+### `edgehog-device-runtime` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.13.3...v0.14.0) - 2026-12-07
+
+#### Added
+
+- _(edgehogctl)_ add an astarte send-data command
+- _(containers)_ add volume reclaim policy
+- _(container)_ add events to each container resource
+
+#### Changed
+
+- _(config)_ move the edgehog config to it's own crate
+- _(containers)_ use separate queries for the deployment resource
+
+#### Fixed
+
+- _(ci)_ change permissions
+
+#### Other
+
+- _(v0.13.3)_ forward port the release
+
+
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-service-v0.13.3...edgehog-device-runtime-service-v0.14.0) - 2026-12-07
+### `edgehog-device-runtime-service` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-service-v0.13.3...edgehog-device-runtime-service-v0.14.0) - 2026-12-07
+
+#### Changed
+
+- _(config)_ move the edgehog config to it's own crate
+
+#### Other
+
+- _(v0.13.3)_ forward port the release
+
+
+
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-forwarder-v0.13.3...edgehog-device-runtime-forwarder-v0.14.0) - 2026-12-07
+### `edgehog-device-runtime-forwarder` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-forwarder-v0.13.3...edgehog-device-runtime-forwarder-v0.14.0) - 2026-12-07
+
+#### Other
+
+- _(v0.13.2)_ forward port the release
+
+
+
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-containers-v0.13.3...edgehog-device-runtime-containers-v0.14.0) - 2026-12-07
+### `edgehog-device-runtime-containers` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-containers-v0.13.3...edgehog-device-runtime-containers-v0.14.0) - 2026-12-07
+
+#### Added
+
+- _(containers)_ add volume reclaim policy
+- _(containers)_ add fields to available images
+- _(container)_ add more information to the AvailableContainer property
+- _(container)_ add events to each container resource
+- _(containers)_ add image pull policy
+- _(containers)_ add unset method to all resources
+
+#### Changed
+
+- _(containers)_ use separate queries for the deployment resource
+
+#### Other
+
+- _(v0.13.3)_ forward port the release
+
+
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.3...edgehog-device-runtime-store-v0.14.0) - 2026-12-07
+### `edgehog-device-runtime-store` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.3...edgehog-device-runtime-store-v0.14.0) - 2026-12-07
+
+#### Added
+
+- _(containers)_ add volume reclaim policy
+- _(container)_ add more information to the AvailableContainer property
+- _(containers)_ add image pull policy
+
+#### Other
+
+- _(v0.13.2)_ forward port the release
+
+
+## [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-config-v0.1.0...edgehog-device-runtime-config-v0.14.0) - 2026-12-07
+### `edgehog-device-runtime-config` - [0.14.0](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-config-v0.1.0...edgehog-device-runtime-config-v0.14.0) - 2026-12-07
+
+#### Changed
+
+- _(config)_ move the edgehog config to it's own crate
+
+
 ## [0.13.3](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.2...edgehog-device-runtime-store-v0.13.3) - 2026-11-30
 
 ### `edgehog-device-runtime-store` - [0.13.3](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-store-v0.13.2...edgehog-device-runtime-store-v0.13.3) - 2026-11-30
