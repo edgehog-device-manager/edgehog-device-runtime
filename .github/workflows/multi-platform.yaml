@@ -62,7 +62,7 @@ jobs:
             with:
               for-image: "${{ matrix.os }}"
           - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
-          - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+          - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
             with:
               tool: cargo-nextest
       - name: cargo nextest run
