@@ -1,0 +1,44 @@
+---
+source: src/containers/interface.rs
+expression: obj
+---
+AstarteObject {
+    inner: [
+        (
+            "requestId",
+            String(
+                "00000000-0000-0000-0000-000000000000",
+            ),
+        ),
+        (
+            "status",
+            String(
+                "Error",
+            ),
+        ),
+        (
+            "message",
+            String(
+                "system prune request can't be handled currently",
+            ),
+        ),
+        (
+            "addInfo",
+            StringArray(
+                [],
+            ),
+        ),
+        (
+            "imageReclaimed",
+            LongInteger(
+                0,
+            ),
+        ),
+        (
+            "containerReclaimed",
+            LongInteger(
+                0,
+            ),
+        ),
+    ],
+}

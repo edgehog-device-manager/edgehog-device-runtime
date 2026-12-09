@@ -1,0 +1,46 @@
+---
+source: src/containers/interface.rs
+expression: obj
+---
+AstarteObject {
+    inner: [
+        (
+            "requestId",
+            String(
+                "00000000-0000-0000-0000-000000000000",
+            ),
+        ),
+        (
+            "status",
+            String(
+                "Error",
+            ),
+        ),
+        (
+            "message",
+            String(
+                "couldn't prune unused images",
+            ),
+        ),
+        (
+            "addInfo",
+            StringArray(
+                [
+                    "docker error",
+                ],
+            ),
+        ),
+        (
+            "imageReclaimed",
+            LongInteger(
+                0,
+            ),
+        ),
+        (
+            "containerReclaimed",
+            LongInteger(
+                2048,
+            ),
+        ),
+    ],
+}

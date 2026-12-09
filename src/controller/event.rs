@@ -38,6 +38,8 @@ pub enum RuntimeEvent {
     Led(crate::led_behavior::LedEvent),
     #[cfg(feature = "containers")]
     Container(Box<edgehog_containers::requests::ContainerRequest>),
+    #[cfg(feature = "containers")]
+    SystemPrune(crate::containers::interface::SystemPruneRequest),
     #[cfg(feature = "forwarder")]
     Forwarder(edgehog_forwarder::astarte::SessionInfo),
 }
@@ -70,6 +72,10 @@ impl Display for RuntimeEvent {
             #[cfg(feature = "containers")]
             RuntimeEvent::Container(_container_request) => {
                 write!(f, "Container")
+            }
+            #[cfg(feature = "containers")]
+            RuntimeEvent::SystemPrune(_system_prune) => {
+                write!(f, "SystemPrune")
             }
             #[cfg(feature = "forwarder")]
             RuntimeEvent::Forwarder(_session_info) => {
@@ -109,6 +115,11 @@ impl FromEvent for RuntimeEvent {
                 crate::ota::event::OtaRequest::from_event(event).map(RuntimeEvent::Ota)
             }
             #[cfg(feature = "containers")]
+            "io.edgehog.devicemanager.apps.SystemPruneRequest" => {
+                crate::containers::interface::SystemPruneRequest::from_event(event)
+                    .map(RuntimeEvent::SystemPrune)
+            }
+            #[cfg(feature = "containers")]
             interface if interface.starts_with("io.edgehog.devicemanager.apps") => {
                 edgehog_containers::requests::ContainerRequest::from_event(event)
                     .map(|event| RuntimeEvent::Container(Box::new(event)))
@@ -124,5 +135,46 @@ impl FromEvent for RuntimeEvent {
             )
             .set_ctx(event.interface)),
         }
+    }
+}
+
+#[cfg(all(test, feature = "containers"))]
+mod tests {
+    use astarte_device_sdk::aggregate::AstarteObject;
+    use astarte_device_sdk::chrono::Utc;
+    use astarte_device_sdk::{AstarteData, DeviceEvent, FromEvent, Value};
+    use pretty_assertions::assert_eq;
+    use uuid::Uuid;
+
+    use crate::containers::interface::SystemPruneRequest;
+
+    use super::RuntimeEvent;
+
+    #[test]
+    fn from_event_routes_system_prune_request() {
+        let id = Uuid::new_v4().to_string();
+        let data = AstarteObject::from_iter([
+            ("requestId".to_string(), AstarteData::String(id.clone())),
+            ("image".to_string(), AstarteData::Boolean(true)),
+            ("container".to_string(), AstarteData::Boolean(false)),
+        ]);
+
+        let event = DeviceEvent {
+            interface: "io.edgehog.devicemanager.apps.SystemPruneRequest".to_string(),
+            path: "/prune".to_string(),
+            data: Value::Object {
+                data,
+                timestamp: Utc::now(),
+            },
+        };
+
+        assert_eq!(
+            RuntimeEvent::from_event(event).unwrap(),
+            RuntimeEvent::SystemPrune(SystemPruneRequest {
+                request_id: id,
+                image: Some(true),
+                container: Some(false),
+            })
+        );
     }
 }

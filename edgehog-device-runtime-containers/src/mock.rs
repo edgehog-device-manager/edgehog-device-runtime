@@ -27,16 +27,17 @@ use bollard::container::{StartContainerResult, StopContainerResult};
 use bollard::errors::Error;
 use bollard::models::NetworkInspect;
 use bollard::models::{
-    ContainerCreateBody, ContainerCreateResponse, ContainerInspectResponse, ContainerStatsResponse,
-    ContainerWaitResponse, CreateImageInfo, EventMessage, ImageInspect, ImageSummary, Network,
-    NetworkCreateRequest, NetworkCreateResponse, Volume, VolumeCreateRequest, VolumeListResponse,
+    ContainerCreateBody, ContainerCreateResponse, ContainerInspectResponse, ContainerPruneResponse,
+    ContainerStatsResponse, ContainerWaitResponse, CreateImageInfo, EventMessage, ImageInspect,
+    ImagePruneResponse, ImageSummary, Network, NetworkCreateRequest, NetworkCreateResponse,
+    SystemDataUsageResponse, SystemInfo, Volume, VolumeCreateRequest, VolumeListResponse,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, CreateImageOptions, EventsOptions, InspectContainerOptions,
-    InspectImageOptions, InspectNetworkOptions, ListContainersOptions, ListImagesOptions,
-    ListNetworksOptions, ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions,
-    RemoveVolumeOptions, StartContainerOptions, StatsOptions, StopContainerOptions,
-    WaitContainerOptions,
+    CreateContainerOptions, CreateImageOptions, DataUsageOptions, EventsOptions,
+    InspectContainerOptions, InspectImageOptions, InspectNetworkOptions, ListContainersOptions,
+    ListImagesOptions, ListNetworksOptions, ListVolumesOptions, PruneContainersOptions,
+    PruneImagesOptions, RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
+    StartContainerOptions, StatsOptions, StopContainerOptions, WaitContainerOptions,
 };
 use bollard::service::{ContainerSummary, ImageDeleteResponseItem};
 use futures::Stream;
@@ -140,6 +141,17 @@ pub trait DockerTrait: Sized {
         container_name: &str,
         options: Option<InspectContainerOptions>,
     ) -> Result<ContainerInspectResponse, Error>;
+    async fn info(&self) -> Result<SystemInfo, Error>;
+    async fn df(&self, options: Option<DataUsageOptions>)
+    -> Result<SystemDataUsageResponse, Error>;
+    async fn prune_containers(
+        &self,
+        options: Option<PruneContainersOptions>,
+    ) -> Result<ContainerPruneResponse, Error>;
+    async fn prune_images(
+        &self,
+        options: Option<PruneImagesOptions>,
+    ) -> Result<ImagePruneResponse, Error>;
 }
 
 mock! {
@@ -237,5 +249,18 @@ mock! {
             container_name: &str,
             options: Option<InspectContainerOptions>,
         ) -> Result<ContainerInspectResponse, Error>;
+        async fn info(&self) -> Result<SystemInfo, Error>;
+        async fn df(
+            &self,
+            options: Option<DataUsageOptions>,
+        ) -> Result<SystemDataUsageResponse, Error>;
+        async fn prune_containers(
+            &self,
+            options: Option<PruneContainersOptions>,
+        ) -> Result<ContainerPruneResponse, Error>;
+        async fn prune_images(
+            &self,
+            options: Option<PruneImagesOptions>,
+        ) -> Result<ImagePruneResponse, Error>;
     }
 }

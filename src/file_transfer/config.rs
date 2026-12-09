@@ -22,8 +22,7 @@ use std::path::{Path, PathBuf};
 
 use edgehog_config::file_transfer::{FileTransferConfig, Percentage};
 
-/// Max free space to keep on the device.
-pub const DEFAULT_MAX_FREE_PERCENTAGE: Percentage = Percentage::new(20).unwrap();
+use crate::fs::DEFAULT_MAX_FREE_PERCENTAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTransferArgs {
