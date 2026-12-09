@@ -118,6 +118,10 @@ enabled = true
 period = 60
 ```
 
+### Systemd
+
+Have a look at the systemd notification configuration used by going to [systemd configuration](assets/systemd/edgehog-device-runtime.service)
+
 ## Telemetry
 
 Edgehog Device Runtime sends telemetry data from interfaces defined in the
