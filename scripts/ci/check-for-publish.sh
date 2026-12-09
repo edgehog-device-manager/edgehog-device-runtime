@@ -18,7 +18,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-set -exEuo pipefail
+set -eEuo pipefail
+
+# Trap -e errors
+trap 'echo "Exit status $? at line $LINENO from: $BASH_COMMAND"' ERR
+
+# Let's you enable debug mode in the github action
+if [[ -n ${RUNNER_DEBUG:-} ]]; then
+    set -x
+fi
 
 # Check if the crate can be compiled with only the files that will be packaged when publishing
 
@@ -40,7 +48,6 @@ pkgsFiles=$(
         <(listPackage "e2e-test") \
         <(listPackage "e2e-test-containers") \
         <(listPackage "e2e-test-forwarder") \
-        <(listPackage "e2e-test-forwarder") \
         <(listPackage "edgehog-device-runtime-containers") \
         <(listPackage "edgehog-device-runtime-forwarder") \
         <(listPackage "edgehog-device-runtime-service") \
@@ -49,15 +56,20 @@ pkgsFiles=$(
         <(listPackage "edgehogctl") \
         <(listPackage "hardware-id-service") \
         <(listPackage "led-manager-service") |
-        sort
+        sort -i |
+        uniq
 )
 localFiles=$(
-    git ls-files -cdmo | sort -u
+    git ls-files --recurse-submodules --cached --no-deleted | sort -i | uniq
 )
 
 # List files unique to localFiles and not present in pkgsFiles
 toCopy=$(comm -12 <(echo "$localFiles") <(echo "$pkgsFiles"))
 
+if [[ -z $toCopy ]]; then
+    echo Nothing to check
+    exit
+fi
 cp -v Cargo.toml Cargo.lock "$workingDir"
 
 echo "$toCopy" | while read -r file; do

@@ -20,32 +20,57 @@ name: common
 on:
   workflow_call:
   workflow_dispatch:
+
+# Spend CI time only on latest ref
+concurrency:
+  group: common-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
 defaults:
   run:
     shell: bash
+
 env:
   CLICOLOR: 1
+
 jobs:
   check-copyright:
+    name: check-copyright
     if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       BASE_REF: ${{ github.event.pull_request.base.sha }}
       HEAD_REF: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v8.3.2
+          persist-credentials: false
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Homebrew prefix from Brewfile
+        uses: Homebrew/actions/cache-homebrew-prefix@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+        with:
+          brewfile: true
       - run: |
           ./scripts/ci/add-copyright-to-modified.sh "$BASE_REF" "$HEAD_REF"
           git diff --exit-code --name-only
+
   conventional-commit:
-    runs-on: ubuntu-24.04
+    name: conventional-commit
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: crate-ci/committed@v1.1.11
+          persist-credentials: false
+      - uses: crate-ci/committed@02af07ed1d11ad69a96ab75f08c9831a4e2c00da # v1.1.12
+        with:
+          args: "-vv"

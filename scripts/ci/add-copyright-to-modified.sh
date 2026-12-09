@@ -18,19 +18,26 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-set -exEuo pipefail
+set -eEuo pipefail
 
 # Trap -e errors
 trap 'echo "Exit status $? at line $LINENO from: $BASH_COMMAND"' ERR
 
-if [ $# != 2 ]; then
-    base=${BASE_REF:-main}
-    head=${HEAD_REF:-HEAD}
-else
-    base=$1
-    head=$2
+# Let's you enable debug mode in the github action
+if [[ -n ${RUNNER_DEBUG:-} ]]; then
+    set -x
 fi
 
+if [ $# == 2 ]; then
+    base=$1
+    head=$2
+elif [[ $# == 1 ]]; then
+    base=$1
+    head=${HEAD_REF:-HEAD}
+else
+    base=$BASE_REF
+    head=${HEAD_REF:-HEAD}
+fi
 git_file_names() {
     git diff --name-only "$base" "$head"
 }

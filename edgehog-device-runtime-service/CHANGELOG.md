@@ -31,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - _(containers)_ bump bollard to latest version
 
-
 ## [0.12.3](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/edgehog-device-runtime-service-v0.12.2...edgehog-device-runtime-service-v0.12.3) - 2026-10-30
 
 ### Other
