@@ -1,0 +1,20 @@
+[Unit]
+Description=Edgehog Device Runtime Service
+After=network.target
+After=network-online.target
+Requires=network-online.target
+Wants=rauc.service
+After=rauc.service
+Wants=edgehog-hardware-id.service
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/edgehog-device-runtime.sh
+Restart=always
+RestartSec=30
+# Keep alive timeout for the service
+WatchdogSec=30
+NotifyAccess=exec
+
+[Install]
+WantedBy=multi-user.target

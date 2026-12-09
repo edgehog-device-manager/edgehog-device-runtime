@@ -9,13 +9,14 @@ CREATE TABLE IF NOT EXISTS container_port_bindings_v2 (
     PRIMARY KEY (container_id, port, idx)
 );
 
-INSERT INTO container_port_bindings_v2 (
-    container_id,
-    port,
-    idx,
-    host_ip,
-    host_port
-)
+INSERT INTO
+    container_port_bindings_v2 (
+        container_id,
+        port,
+        idx,
+        host_ip,
+        host_port
+    )
 SELECT
     container_id,
     port,
