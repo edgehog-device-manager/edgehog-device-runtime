@@ -55,13 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - _(v0.11.3)_ forward port the release
 
-
 ## [0.11.3] - 2026-10-29
 
 ### Other
 
 - (v0.10.7): forward port the release
-
 
 ## [0.10.7] - 2026-10-29
 
@@ -74,7 +72,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - _(astarte)_ update to v0.15 and make fields optional
-
 
 ## [0.12.1](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.12.0...v0.12.1) - 2026-07-30
 

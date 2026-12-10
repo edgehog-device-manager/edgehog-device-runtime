@@ -131,6 +131,12 @@ async fn main() -> color_eyre::Result<()> {
 
     let store_path = TempDir::new("e2e-test").wrap_err("couldn't create temp directory")?;
 
+    let interfaces_directory = tokio::fs::canonicalize(&cli.interface_dir).await?;
+    info!(
+        "Interfaces directory {}",
+        interfaces_directory.to_string_lossy()
+    );
+
     let astarte_options = AstarteDeviceSdkConfigOptions {
         realm: cli.realm.clone(),
         device_id: Some(cli.device_id.clone()),
@@ -143,7 +149,7 @@ async fn main() -> color_eyre::Result<()> {
     let device_options = DeviceManagerOptions {
         astarte_library: AstarteLibrary::AstarteDeviceSdk,
         astarte_device_sdk: Some(astarte_options.clone()),
-        interfaces_directory: cli.interface_dir.clone(),
+        interfaces_directory,
         store_directory: store_path.path().to_path_buf(),
         download_directory: store_path.path().join("downloads"),
         telemetry_config: Some(Vec::new()),

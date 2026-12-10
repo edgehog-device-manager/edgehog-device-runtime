@@ -18,18 +18,25 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-set -exEuo pipefail
+set -eEuo pipefail
 
 # Trap -e errors
 trap 'echo "Exit status $? at line $LINENO from: $BASH_COMMAND"' ERR
+
+# Let's you enable debug mode in the github action
+if [[ -n ${RUNNER_DEBUG:-} ]]; then
+    set -x
+fi
 
 export E2E_REALM=${E2E_REALM:-test}
 export E2E_BASE_DOMAIN=${E2E_BASE_DOMAIN:-autotest.astarte-platform.org}
 export E2E_IGNORE_SSL=${E2E_IGNORE_SSL:-false}
 export E2E_API_URL=${E2E_API_URL:-https://api.$E2E_BASE_DOMAIN}
-export E2E_INTERFACE_DIR=${E2E_INTERFACE_DIR:-edgehog/astarte-interfaces}
+export E2E_INTERFACE_DIR=${E2E_INTERFACE_DIR:-deps/interfaces}
 
 # Install interfaces
+
+echo "Interfaces path $(realpath "$E2E_INTERFACE_DIR")"
 astartectl realm-management interfaces sync --non-interactive "$E2E_INTERFACE_DIR"/*.json
 astartectl realm-management interfaces ls
 
