@@ -54,4 +54,4 @@ kubectl describe astarte astarte -n "$NAMESPACE"
 kubectl describe deployments/astarte-operator-controller-manager -n astarte-operator
 kubectl logs deployments/astarte-operator-controller-manager -n astarte-operator
 
-describe_namespace "astarte"
+describe_namespace "$NAMESPACE"
