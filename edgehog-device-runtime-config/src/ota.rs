@@ -19,17 +19,21 @@
 //! Configure the Edgehog OTA service
 
 use std::fmt::Display;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::Mergiable;
 
 /// Edgehog OTA configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtaConfig {
     /// Enables the OTA service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// OTA files download directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_directory: Option<PathBuf>,
     /// Configures the reboot behaviour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reboot: Option<Reboot>,
@@ -45,12 +49,14 @@ impl Mergiable for OtaConfig {
     fn merge(&mut self, value: Self) {
         let Self {
             enabled,
+            download_directory,
             reboot,
             streaming,
             rauc,
         } = value;
 
         self.enabled = enabled.or(self.enabled);
+        self.download_directory = download_directory.or(self.download_directory.take());
         self.reboot = reboot.or(self.reboot);
         self.streaming = streaming.or(self.streaming);
         self.rauc.merge(rauc);
@@ -116,6 +122,7 @@ pub(crate) mod tests {
     pub(crate) fn mock_ota_config() -> Option<OtaConfig> {
         Some(OtaConfig {
             enabled: Some(true),
+            download_directory: Some(PathBuf::from("/var/lib/edgenog/download")),
             reboot: Some(Reboot::External),
             streaming: Some(true),
             rauc: mock_rauc_config(),
@@ -160,6 +167,7 @@ pub(crate) mod tests {
     fn ota_config_reboot_default_roundtrip() {
         let exp = OtaConfig {
             enabled: Some(false),
+            download_directory: Some(PathBuf::from("/var/lib/edgenog/download")),
             reboot: Some(Reboot::Default),
             streaming: Some(false),
             rauc: Some(RaucConfig {
@@ -252,6 +260,7 @@ pub(crate) mod tests {
     fn ota_config_merge() {
         let mut base = OtaConfig {
             enabled: Some(true),
+            download_directory: Some(PathBuf::from("/var/lib/edgenog/download")),
             reboot: Some(Reboot::Default),
             streaming: Some(false),
             rauc: Some(RaucConfig {
@@ -261,6 +270,7 @@ pub(crate) mod tests {
 
         let override_cfg = OtaConfig {
             enabled: None,
+            download_directory: Some(PathBuf::from("/var/lib/edgenog/download")),
             reboot: Some(Reboot::External),
             streaming: None,
             rauc: Some(RaucConfig {
@@ -270,6 +280,7 @@ pub(crate) mod tests {
 
         let exp = OtaConfig {
             enabled: Some(true),
+            download_directory: Some(PathBuf::from("/var/lib/edgenog/download")),
             reboot: Some(Reboot::External),
             streaming: Some(false),
             rauc: Some(RaucConfig {

@@ -1334,10 +1334,13 @@ name = "edgehog-device-runtime-config"
 version = "0.13.3"
 dependencies = [
  "astarte-test-utils",
+ "eyre",
  "insta",
  "pretty_assertions",
  "serde",
+ "tokio",
  "toml",
+ "tracing",
  "url",
 ]
 
@@ -1415,18 +1418,24 @@ dependencies = [
 name = "edgehog-device-runtime-service"
 version = "0.13.3"
 dependencies = [
+ "astarte-test-utils",
  "async-trait",
  "cfg-if",
  "edgehog-device-runtime-config",
  "edgehog-device-runtime-containers",
  "edgehog-device-runtime-proto",
  "eyre",
+ "insta",
  "mockall",
  "pretty_assertions",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "toml",
+ "tonic",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -1455,11 +1464,14 @@ name = "edgehogctl"
 version = "0.13.3"
 dependencies = [
  "astarte-device-tls",
+ "async-trait",
  "aws-lc-rs",
  "bytes",
  "clap",
  "color-eyre",
  "edgehog-device-runtime",
+ "edgehog-device-runtime-config",
+ "edgehog-device-runtime-proto",
  "edgehog-device-runtime-store",
  "eyre",
  "hex",
@@ -1467,7 +1479,9 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-stream",
  "toml",
  "tracing",
  "tracing-error",

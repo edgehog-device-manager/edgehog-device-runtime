@@ -16,7 +16,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{path::Path, sync::Arc};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use astarte_device_sdk::Client;
 use edgehog_store::models::job::{Job, job_type::JobType, status::JobStatus};
@@ -25,17 +26,11 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument};
 
-use crate::{
-    controller::actor::Persisted,
-    file_transfer::{
-        config::FileTransferArgs, file_system::store::FileStorage, interface::file::StoredFile,
-    },
-    jobs::Queue,
-    storage::{
-        interface::FileStorageResponse,
-        request::{CleanUp, FileStorageId},
-    },
-};
+use crate::controller::actor::Persisted;
+use crate::file_transfer::{file_system::store::FileStorage, interface::file::StoredFile};
+use crate::jobs::Queue;
+use crate::storage::interface::FileStorageResponse;
+use crate::storage::request::{CleanUp, FileStorageId};
 
 pub(crate) mod interface;
 pub(crate) mod request;
@@ -114,14 +109,9 @@ pub struct StorageTask<C> {
 }
 
 impl<C> StorageTask<C> {
-    pub(crate) fn new(
-        args: FileTransferArgs,
-        queue: Queue,
-        notify: Arc<Notify>,
-        device: C,
-    ) -> Self {
+    pub(crate) fn new(storage_dir: PathBuf, queue: Queue, notify: Arc<Notify>, device: C) -> Self {
         Self {
-            storage: FileStorage::new(args.storage_dir),
+            storage: FileStorage::new(storage_dir),
             queue,
             notify,
             device,
@@ -366,6 +356,7 @@ impl TryFrom<i32> for StorageJobTag {
 #[cfg(test)]
 mod tests {
     use crate::{
+        config::storage::StoreDirs,
         file_transfer::file_system::WriteHandle,
         storage::{interface::ActionType, request::Delete},
         tests::with_insta,
@@ -402,13 +393,24 @@ mod tests {
     }
 
     async fn mk_storage<C>(dir: impl AsRef<Path>, device: C) -> StorageTask<C> {
-        let db_file = dir.as_ref().join("state.db");
+        let store_dir = StoreDirs::new(dir.as_ref().to_path_buf())
+            .create()
+            .await
+            .expect("couln't create storage dirs");
 
-        let args = FileTransferArgs::with_store_dir(None, dir.as_ref());
+        let db_file = store_dir
+            .state_db()
+            .await
+            .expect("couldn't create state db");
+        let storage_dir = store_dir
+            .file_store(None)
+            .await
+            .expect("couldn't create storage dir");
+
         let queue = Queue::new(Handle::open(db_file).await.unwrap());
         let notify = Arc::new(Notify::new());
 
-        StorageTask::new(args, queue, notify, device)
+        StorageTask::new(storage_dir, queue, notify, device)
     }
 
     #[tokio::test]

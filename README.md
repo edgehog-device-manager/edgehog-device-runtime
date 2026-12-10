@@ -83,12 +83,17 @@ Example configuration:
 astarte_library = "astarte-device-sdk"
 interfaces_directory = "/usr/share/edgehog/astarte-interfaces/"
 store_directory = "/var/lib/edgehog/"
-download_directory = "/var/tmp/edgehog-updates/"
+
 [astarte_device_sdk]
 credentials_secret = "YOUR_CREDENTIAL_SECRET"
 device_id = "YOUR_UNIQUE_DEVICE_ID"
 pairing_url = "https://api.astarte.EXAMPLE.COM/pairing"
 realm = "examplerealm"
+
+[ota]
+enabled = true
+download_directory = "/var/tmp/edgehog-updates/"
+
 [[telemetry_config]]
 interface_name = "io.edgehog.devicemanager.SystemStatus"
 enabled = true

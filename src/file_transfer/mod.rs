@@ -181,6 +181,7 @@ impl<C> FileTransfer<Fs, SysPipe, C> {
     pub fn create(
         queue: Queue,
         args: FileTransferArgs,
+        storage_dir: PathBuf,
         device: C,
         tracker: watch::Sender<Option<FileTransferProgress>>,
         cleanup: Arc<Notify>,
@@ -194,7 +195,7 @@ impl<C> FileTransfer<Fs, SysPipe, C> {
 
         Ok(Self {
             queue,
-            storage: FileStorage::with_reserved(args.storage_dir, args.storage_reserved),
+            storage: FileStorage::with_reserved(storage_dir, args.storage_reserved),
             stream: Streaming::new(),
             client,
             device,
@@ -957,11 +958,19 @@ mod tests {
 
         let args = FileTransferArgs {
             enabled: true,
-            storage_dir: dir.path().to_path_buf(),
+            storage_dir: None,
             storage_reserved: TEST_RESERVED_PERCENTAGE,
         };
 
-        FileTransfer::create(queue, args, device, tracker, Arc::new(Notify::new())).unwrap()
+        FileTransfer::create(
+            queue,
+            args,
+            dir.path().to_path_buf(),
+            device,
+            tracker,
+            Arc::new(Notify::new()),
+        )
+        .unwrap()
     }
 
     fn mk_download_req(url: &str, headers: HeaderMap, content: &[u8]) -> Request<'static> {
