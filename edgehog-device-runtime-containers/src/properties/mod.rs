@@ -31,7 +31,9 @@ pub(crate) mod device_request;
 pub(crate) mod env_file;
 pub(crate) mod file_bind;
 pub(crate) mod image;
+pub mod image_policy;
 pub(crate) mod network;
+pub(crate) mod public_key;
 pub(crate) mod volume;
 
 /// Error returned when failing to publish a property
@@ -145,6 +147,8 @@ pub(crate) trait AvailableProp {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fmt::Display;
+
     use astarte_device_sdk::pairing::api::PairingApi;
     use astarte_device_sdk::store::SqliteStore;
     use astarte_device_sdk::transport::mqtt::Mqtt;
@@ -157,7 +161,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
         data: T,
     ) where
@@ -179,7 +183,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
     ) {
         client
@@ -197,7 +201,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
         data: Option<T>,
     ) where

@@ -320,4 +320,105 @@ mod tests {
         );
         assert_eq!(parsed.events[0].path, "/image");
     }
+
+    #[test]
+    fn all_container_asset_files_are_valid_events_files() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let client = ApiClient::new(sample_config("http://api.astarte.localhost/pairing")).unwrap();
+        let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/containers");
+        let mut count = 0;
+
+        for entry in std::fs::read_dir(&assets_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let parsed: EventsFile = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("invalid EventsFile {}: {e}", path.display()));
+            assert!(
+                !parsed.events.is_empty(),
+                "empty events in {}",
+                path.display()
+            );
+
+            for event in &parsed.events {
+                client
+                    .interface_url(&event.interface, &event.path)
+                    .unwrap_or_else(|e| panic!("invalid interface_url in {}: {e}", path.display()));
+            }
+
+            count += 1;
+        }
+
+        assert!(
+            count > 0,
+            "expected container JSON assets in {}",
+            assets_dir.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn send_data_posts_signed_image_asset_events() {
+        use httpmock::prelude::*;
+        use pretty_assertions::assert_eq;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let asset_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/containers/signed-image.json");
+        let raw = std::fs::read_to_string(&asset_path).unwrap();
+        let parsed: EventsFile = serde_json::from_str(&raw).unwrap();
+
+        let server = MockServer::start_async().await;
+        let mut mocks = Vec::with_capacity(parsed.events.len());
+
+        for event in &parsed.events {
+            let expected_path = format!(
+                "/appengine/v1/test/devices/device-123/interfaces/{}{}",
+                event.interface, event.path
+            );
+            let expected_body = serde_json::json!({ "data": event.data });
+
+            let mock = server
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path(&expected_path)
+                        .header("Authorization", "Bearer test-token")
+                        .header("Accept", "application/json")
+                        .json_body(expected_body);
+                    then.status(200)
+                        .json_body(serde_json::json!({ "data": "ok" }));
+                })
+                .await;
+            mocks.push(mock);
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config_path = dir.path().join("edgehog-config.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[astarte_device_sdk]\nrealm = \"test\"\ndevice_id = \"device-123\"\npairing_url = \"{}/pairing\"\n",
+                server.base_url()
+            ),
+        )
+        .unwrap();
+
+        SendData {
+            config: config_path,
+            curl: false,
+            token: Some("test-token".to_string()),
+            data: asset_path,
+        }
+        .run()
+        .await
+        .unwrap();
+
+        for mock in mocks {
+            assert_eq!(mock.calls_async().await, 1);
+        }
+    }
 }

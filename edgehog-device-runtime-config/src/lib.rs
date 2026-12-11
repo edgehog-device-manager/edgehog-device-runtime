@@ -223,12 +223,16 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            truststore: None,
+            policies: None,
         });
         opt.merge(None);
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            truststore: None,
+            policies: None,
         });
         assert_eq!(opt, exp);
 
@@ -236,11 +240,15 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: None,
+            truststore: None,
+            policies: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(false),
             required: Some(true),
             max_retries: Some(1),
+            truststore: None,
+            policies: None,
         });
         assert_eq!(opt, exp);
 
@@ -249,11 +257,15 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            truststore: None,
+            policies: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            truststore: None,
+            policies: None,
         });
         assert_eq!(none_opt, exp);
 
@@ -272,6 +284,8 @@ mod tests {
                 enabled: Some(false),
                 required: None,
                 max_retries: Some(10),
+                truststore: None,
+                policies: None,
             }),
             telemetry_config: Some(vec![TelemetryInterfaceConfig {
                 interface_name: "io.edgehog.devicemanager.SystemStatus".to_string(),
@@ -290,6 +304,8 @@ mod tests {
                 enabled: Some(false),
                 required: Some(true),
                 max_retries: Some(10),
+                truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+                policies: container::tests::mock_default_policies(),
             }),
             service: service::tests::mock_service_config(),
             ota: ota::tests::mock_ota_config(),

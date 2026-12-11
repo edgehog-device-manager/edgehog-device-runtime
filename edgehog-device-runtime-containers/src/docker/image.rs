@@ -22,6 +22,7 @@ use std::{
     fmt::{Debug, Display},
     hash::Hash,
     ops::{Deref, DerefMut},
+    str::FromStr,
 };
 
 use base64::Engine;
@@ -29,9 +30,12 @@ use bollard::{
     auth::DockerCredentials,
     errors::Error as BollardError,
     models::{ImageDeleteResponseItem, ImageInspect},
-    query_parameters::{CreateImageOptions, InspectImageOptions, RemoveImageOptions},
+    query_parameters::{
+        CreateImageOptions, InspectImageOptions, RemoveImageOptions, TagImageOptions,
+    },
 };
 use futures::{TryStreamExt, future};
+use sigstore::registry::OciReference;
 use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::client::*;
@@ -42,6 +46,8 @@ use crate::client::*;
 pub enum ImageError {
     /// couldn't pull the image
     Pull(#[source] BollardError),
+    /// couldn't tag the pulled image
+    Tag(#[source] BollardError),
     /// couldn't inspect the image
     Inspect(#[source] BollardError),
     /// couldn't remove image
@@ -54,6 +60,8 @@ pub enum ImageError {
     Convert(#[from] ConversionError),
     /// couldn't decode the registry auth
     RegistryAuth(#[from] RegistryAuthError),
+    /// invalid OCI image reference `{0}`
+    InvalidReference(String),
 }
 
 /// Error while decoding the Registry Authentication.
@@ -203,7 +211,9 @@ impl Image {
         }
     }
 
-    fn docker_credentials(&self) -> Result<Option<DockerCredentials>, RegistryAuthError> {
+    pub(crate) fn docker_credentials(
+        &self,
+    ) -> Result<Option<DockerCredentials>, RegistryAuthError> {
         self.registry_auth
             .as_ref()
             .map(|auth| {
@@ -254,6 +264,72 @@ impl Image {
         let inspect_image = self.inspect(client).await?;
 
         info!("{} created", self);
+
+        Ok(inspect_image)
+    }
+
+    /// Pulls the Docker image pinned to `verified_digest` (`sha256:...`) and tags it locally as
+    /// `self.reference` when `self.reference` is a tag reference, preventing TOCTOU tag-swapping
+    /// between signature verification and layer download.
+    #[instrument(skip_all, fields(image = self.id_or_ref(), %verified_digest))]
+    pub async fn pull_pinned(
+        &mut self,
+        client: &Client,
+        verified_digest: &str,
+    ) -> Result<Option<ImageInspect>, ImageError> {
+        let parsed = OciReference::from_str(self.reference.trim())
+            .map_err(|_| ImageError::InvalidReference(self.reference.clone()))?;
+        let pinned_from_image = OciReference::with_digest(
+            parsed.registry().to_string(),
+            parsed.repository().to_string(),
+            verified_digest.to_string(),
+        )
+        .whole();
+        let local_tag = parsed.digest().is_none().then(|| parsed.tag()).flatten();
+
+        let options = CreateImageOptions {
+            from_image: Some(pinned_from_image.clone()),
+            ..Default::default()
+        };
+
+        debug!(%pinned_from_image, "pulling digest-pinned image for {}", self);
+
+        let auth = self.docker_credentials()?;
+
+        client
+            .create_image(Some(options), None, auth)
+            .try_for_each(|create_info| {
+                trace!("creating image: {:?}", create_info);
+
+                if let Some(err) = create_info.error_detail {
+                    error!(
+                        "create {self} error details with code {:?} and message: {:?}",
+                        err.code, err.message
+                    );
+                }
+
+                future::ready(Ok(()))
+            })
+            .await
+            .map_err(ImageError::Pull)?;
+
+        if let Some(tag) = local_tag {
+            let repo = format!("{}/{}", parsed.registry(), parsed.repository());
+            client
+                .tag_image(
+                    &pinned_from_image,
+                    Some(TagImageOptions {
+                        repo: Some(repo),
+                        tag: Some(tag.to_string()),
+                    }),
+                )
+                .await
+                .map_err(ImageError::Tag)?;
+        }
+
+        let inspect_image = self.inspect(client).await?;
+
+        info!("{} created from verified digest {}", self, verified_digest);
 
         Ok(inspect_image)
     }
@@ -398,6 +474,100 @@ mod tests {
             .pull(&docker)
             .await
             .expect("error while pulling the image");
+    }
+
+    #[tokio::test]
+    async fn pull_pinned_tags_when_reference_has_no_digest_and_skips_tag_when_already_pinned() {
+        let verified_digest =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        // 1. Tag reference: pulls repo@digest, calls tag_image(repo, tag), then inspects
+        let docker_tag = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            use futures::{StreamExt, stream};
+            let mut mock = Client::new();
+            let mut seq = mockall::Sequence::new();
+
+            let expected_from = format!("quay.io/my-org/app@{verified_digest}");
+            mock.expect_create_image()
+                .withf(move |option, _, _| {
+                    option.as_ref().and_then(|opt| opt.from_image.as_deref())
+                        == Some(expected_from.as_str())
+                })
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _, _| stream::empty().boxed());
+
+            let expected_tag_src = format!("quay.io/my-org/app@{verified_digest}");
+            mock.expect_tag_image()
+                .withf(move |img, opts| {
+                    img == expected_tag_src
+                        && opts.as_ref().and_then(|o| o.repo.as_deref())
+                            == Some("quay.io/my-org/app")
+                        && opts.as_ref().and_then(|o| o.tag.as_deref()) == Some("2.0")
+                })
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _| Ok(()));
+
+            mock.expect_inspect_image()
+                .withf(|name, _| name == "quay.io/my-org/app:2.0")
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _| {
+                    Ok(ImageInspect {
+                        id: Some("sha256:pinned-local".to_string()),
+                        ..Default::default()
+                    })
+                });
+
+            mock
+        });
+
+        let mut tagged_image = Image::new(None, "quay.io/my-org/app:2.0", None);
+        tagged_image
+            .pull_pinned(&docker_tag, verified_digest)
+            .await
+            .unwrap();
+
+        // 2. Digest reference: pulls repo@digest and skips tag_image
+        let digest_ref = format!("quay.io/my-org/app@{verified_digest}");
+        let docker_digest = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            use futures::{StreamExt, stream};
+            let mut mock = Client::new();
+            let mut seq = mockall::Sequence::new();
+
+            let expected_from = digest_ref.clone();
+            mock.expect_create_image()
+                .withf(move |option, _, _| {
+                    option.as_ref().and_then(|opt| opt.from_image.as_deref())
+                        == Some(expected_from.as_str())
+                })
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _, _| stream::empty().boxed());
+
+            mock.expect_tag_image().never();
+
+            let expected_inspect = digest_ref.clone();
+            mock.expect_inspect_image()
+                .withf(move |name, _| name == expected_inspect)
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _| {
+                    Ok(ImageInspect {
+                        id: Some("sha256:pinned-local".to_string()),
+                        ..Default::default()
+                    })
+                });
+
+            mock
+        });
+
+        let mut digest_image = Image::new(None, digest_ref, None);
+        digest_image
+            .pull_pinned(&docker_digest, verified_digest)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

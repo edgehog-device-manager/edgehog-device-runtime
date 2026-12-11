@@ -30,6 +30,8 @@ use deployment::{CreateDeployment, DeploymentCommand, DeploymentUpdate};
 use tracing::error;
 use uuid::Uuid;
 
+use crate::requests::image_policy::ImagePolicy;
+use crate::requests::public_key::PublicKey;
 use crate::requests::volume::VolumeCommand;
 
 use self::device_mapping::CreateDeviceMapping;
@@ -45,7 +47,9 @@ pub mod device_request;
 pub mod env_file;
 pub mod file_bind;
 pub mod image;
+pub mod image_policy;
 pub mod network;
+pub mod public_key;
 pub mod volume;
 
 /// Error from handling the Astarte request.
@@ -105,6 +109,10 @@ pub enum ContainerRequest {
     DeploymentUpdate(DeploymentUpdate),
     /// Request to execute a command on a volume
     VolumeCommand(VolumeCommand),
+    /// Image policy update
+    ImagePolicy(ImagePolicy),
+    /// Public key property update
+    PublicKey(PublicKey),
 }
 
 impl FromEvent for ContainerRequest {
@@ -149,6 +157,10 @@ impl FromEvent for ContainerRequest {
             "io.edgehog.devicemanager.apps.VolumeCommand" => {
                 VolumeCommand::from_event(value).map(ContainerRequest::VolumeCommand)
             }
+            ImagePolicy::INTERFACE => {
+                ImagePolicy::from_event(value).map(ContainerRequest::ImagePolicy)
+            }
+            public_key::INTERFACE => PublicKey::from_event(value).map(ContainerRequest::PublicKey),
             _ => Err(Error::with(
                 FromEventError::Interface(
                     astarte_device_sdk::error::InterfaceError::InterfaceNotFound,
@@ -368,6 +380,30 @@ mod tests {
         let request = ContainerRequest::from_event(event).unwrap();
 
         assert_eq!(request, ContainerRequest::EnvFile(expect));
+    }
+
+    #[test]
+    fn from_event_image_policy() {
+        let id = image_policy::tests::registry_id_for("docker.io");
+        let event =
+            image_policy::tests::image_policy_event(&format!("/policy/{id}/type"), Some("Reject"));
+        let expect = ImagePolicy::from_event(event.clone()).unwrap();
+
+        let request = ContainerRequest::from_event(event).unwrap();
+
+        assert_eq!(request, ContainerRequest::ImagePolicy(expect));
+    }
+
+    #[test]
+    fn from_event_public_key() {
+        let raw = vec![0x30, 0x82];
+        let id = public_key::tests::key_id_for(&raw);
+        let event = public_key::tests::public_key_event(&format!("/image/signing/{id}"), Some(raw));
+        let expect = PublicKey::from_event(event.clone()).unwrap();
+
+        let request = ContainerRequest::from_event(event).unwrap();
+
+        assert_eq!(request, ContainerRequest::PublicKey(expect));
     }
 
     #[test]

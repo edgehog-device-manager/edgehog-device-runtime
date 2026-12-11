@@ -18,12 +18,14 @@
 
 //! Configure the Edgehog Container service.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Mergiable;
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersConfig {
     /// Flag to enable the container service
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,14 @@ pub struct ContainersConfig {
     /// Maximum number of retries for the initialization of the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<usize>,
+    /// Optional path to a PEM certificate bundle whose X.509 certificates (trusted CAs and
+    /// `codeSigning` leaf certificates) are loaded into the truststore and reported to Edgehog
+    /// for `SignedBy` image policies
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truststore: Option<PathBuf>,
+    /// Pulling policy for various containers
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policies: Option<DefaultPolicies>,
 }
 
 impl Mergiable for ContainersConfig {
@@ -42,12 +52,42 @@ impl Mergiable for ContainersConfig {
             enabled,
             required,
             max_retries,
+            truststore,
+            policies,
         } = value;
 
         self.enabled = enabled.or(self.enabled);
         self.required = required.or(self.required);
         self.max_retries = max_retries.or(self.max_retries);
+        self.truststore = truststore.or(self.truststore.take());
+        self.policies.merge(policies);
     }
+}
+
+/// Pulling policies for container registries, allowing a default fallback policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultPolicies {
+    /// Pulling policy applied when no repository-specific rule matches
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<PolicyType>,
+}
+
+impl Mergiable for DefaultPolicies {
+    fn merge(&mut self, value: Self) {
+        let Self { default } = value;
+
+        self.default = default.or(self.default);
+    }
+}
+
+/// Policy action applied when pulling container images.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolicyType {
+    /// Accept and pull images without signature verification.
+    #[default]
+    InsecureAcceptAnything,
+    /// Reject pulling images.
+    Reject,
 }
 
 #[cfg(test)]
@@ -57,11 +97,19 @@ pub(crate) mod tests {
 
     use super::*;
 
+    pub(crate) fn mock_default_policies() -> Option<DefaultPolicies> {
+        Some(DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        })
+    }
+
     pub(crate) fn mock_containers_config() -> Option<ContainersConfig> {
         Some(ContainersConfig {
             enabled: Some(true),
             required: Some(true),
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            policies: mock_default_policies(),
         })
     }
 
@@ -99,6 +147,8 @@ pub(crate) mod tests {
             enabled: Some(false),
             required: None,
             max_retries: None,
+            truststore: None,
+            policies: None,
         };
 
         let toml_str = toml::to_string_pretty(&exp).unwrap();
@@ -117,22 +167,116 @@ pub(crate) mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::InsecureAcceptAnything),
+            }),
         };
 
-        let override_cfg = ContainersConfig {
+        let preserve_truststore = ContainersConfig {
             enabled: None,
             required: Some(false),
             max_retries: Some(5),
+            truststore: None,
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
         };
 
         let exp = ContainersConfig {
             enabled: Some(true),
             required: Some(false),
             max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/base-ca.pem")),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
         };
 
-        base.merge(override_cfg);
+        base.merge(preserve_truststore);
 
+        assert_eq!(base, exp);
+
+        base.merge(ContainersConfig {
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            ..Default::default()
+        });
+
+        let exp = ContainersConfig {
+            enabled: Some(true),
+            required: Some(false),
+            max_retries: Some(5),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
+            policies: Some(DefaultPolicies {
+                default: Some(PolicyType::Reject),
+            }),
+        };
+
+        assert_eq!(base, exp);
+    }
+
+    #[test]
+    fn default_policies_roundtrip() {
+        let exp = mock_default_policies().unwrap();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_empty_roundtrip() {
+        let exp = DefaultPolicies::default();
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_insecure_roundtrip() {
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+
+        let toml_str = toml::to_string_pretty(&exp).unwrap();
+        let res: DefaultPolicies = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(res, exp);
+
+        with_insta!({
+            insta::assert_snapshot!(toml_str);
+        });
+    }
+
+    #[test]
+    fn default_policies_merge() {
+        let mut base = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+
+        base.merge(DefaultPolicies { default: None });
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::InsecureAcceptAnything),
+        };
+        assert_eq!(base, exp);
+
+        base.merge(DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        });
+        let exp = DefaultPolicies {
+            default: Some(PolicyType::Reject),
+        };
         assert_eq!(base, exp);
     }
 }

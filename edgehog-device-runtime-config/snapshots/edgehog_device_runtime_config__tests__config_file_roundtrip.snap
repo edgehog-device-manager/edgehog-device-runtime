@@ -18,6 +18,10 @@ ignore_ssl = false
 enabled = true
 required = true
 max_retries = 3
+truststore = "/etc/edgehog/containers-ca.pem"
+
+[containers.policies]
+default = "Reject"
 
 [service]
 enabled = true

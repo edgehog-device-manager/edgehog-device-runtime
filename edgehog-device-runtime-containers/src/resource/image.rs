@@ -23,12 +23,14 @@ use crate::{
     events::{
         DatastreamEvent,
         image::{ImageEvent, ImageEventStatus},
+        public_key::{PublicKeyEvent, PublicKeyEventStatus},
     },
     image::{Image, ImageError},
     properties::{
         AvailableProp, Client,
         image::{AvailableImage, AvailableImageStatus},
     },
+    service::image_policy::{PullDecision, PullPolicyError},
 };
 
 use super::{Context, Create, Resource, ResourceError, Result, State};
@@ -60,6 +62,7 @@ where
 
         Ok(())
     }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableImage::new(&ctx.id).unset(ctx.device).await?;
 
@@ -87,11 +90,19 @@ where
             .map_err(ResourceError::docker)?;
 
         if let Some(inspect_image) = image_inspect {
-            let image = AvailableImage::with_inspect(&ctx.id, inspect_image);
-
+            let verified = ctx
+                .policies
+                .verify_pulled_image(&resource.image, &inspect_image)
+                .await;
+            let image = AvailableImage::with_inspect(&ctx.id, inspect_image, verified);
             image.send(ctx.device, AvailableImageStatus::Pulled).await?;
+
             ctx.store
                 .update_image_local_id(ctx.id, resource.image.id.clone())
+                .await?;
+
+            ctx.store
+                .update_image_status(ctx.id, ImageStatus::Pulled)
                 .await?;
 
             match resource.pull_policy {
@@ -101,6 +112,11 @@ where
         } else {
             AvailableImage::new(&ctx.id)
                 .send(ctx.device, AvailableImageStatus::Missing)
+                .await?;
+
+            ctx.store.update_image_local_id(ctx.id, None).await?;
+            ctx.store
+                .update_image_status(ctx.id, ImageStatus::Published)
                 .await?;
 
             Ok(Some((State::Missing, resource)))
@@ -114,18 +130,53 @@ where
     }
 
     async fn create(&mut self, ctx: &mut Context<'_, D>) -> Result<()> {
+        let pull_decision = match ctx.policies.evaluate_pull(&self.image).await {
+            Ok(decision) => decision,
+            Err(PullPolicyError::Rejected) => {
+                return Err(ResourceError::ImageRejected {
+                    id: ctx.id,
+                    reference: self.image.reference.clone(),
+                });
+            }
+            Err(PullPolicyError::MissingSigningKey(key_id)) => {
+                PublicKeyEvent::with_message(
+                    PublicKeyEventStatus::Error,
+                    format!(
+                        "signing key {key_id} required to pull image {} is not available",
+                        self.image.reference
+                    ),
+                )
+                .send(&key_id, ctx.device)
+                .await;
+
+                return Err(ResourceError::ImageRejected {
+                    id: ctx.id,
+                    reference: self.image.reference.clone(),
+                });
+            }
+            Err(PullPolicyError::SignatureFailed(source)) => {
+                return Err(ResourceError::SignatureVerificationFailed {
+                    id: ctx.id,
+                    reference: self.image.reference.clone(),
+                    source: Box::new(source),
+                });
+            }
+        };
+
         AvailableImage::new(&ctx.id)
             .send_status(ctx.device, AvailableImageStatus::Pulling)
             .await?;
 
-        let image_inspect = self
-            .image
-            .pull(ctx.client)
-            .await
-            .map_err(ResourceError::docker)?;
+        let image_inspect = match pull_decision {
+            PullDecision::Allow => self.image.pull(ctx.client).await,
+            PullDecision::Verified { manifest_digest } => {
+                self.image.pull_pinned(ctx.client, &manifest_digest).await
+            }
+        }
+        .map_err(ResourceError::docker)?;
 
         if let Some(image_inspect) = image_inspect {
-            let image = AvailableImage::with_inspect(&ctx.id, image_inspect);
+            let image = AvailableImage::with_inspect(&ctx.id, image_inspect, true);
             image.send(ctx.device, AvailableImageStatus::Pulled).await?;
         } else {
             return Err(ResourceError::Invalid {
