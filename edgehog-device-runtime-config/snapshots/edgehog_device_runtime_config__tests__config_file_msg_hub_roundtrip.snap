@@ -14,6 +14,9 @@ enabled = true
 required = true
 max_retries = 3
 
+[containers.policies]
+default = "Reject"
+
 [service]
 enabled = true
 

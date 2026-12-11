@@ -223,12 +223,14 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            policies: None,
         });
         opt.merge(None);
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            policies: None,
         });
         assert_eq!(opt, exp);
 
@@ -236,11 +238,13 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: None,
+            policies: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(false),
             required: Some(true),
             max_retries: Some(1),
+            policies: None,
         });
         assert_eq!(opt, exp);
 
@@ -249,11 +253,13 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            policies: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            policies: None,
         });
         assert_eq!(none_opt, exp);
 
@@ -272,6 +278,7 @@ mod tests {
                 enabled: Some(false),
                 required: None,
                 max_retries: Some(10),
+                policies: None,
             }),
             telemetry_config: Some(vec![TelemetryInterfaceConfig {
                 interface_name: "io.edgehog.devicemanager.SystemStatus".to_string(),
@@ -290,6 +297,7 @@ mod tests {
                 enabled: Some(false),
                 required: Some(true),
                 max_retries: Some(10),
+                policies: container::tests::mock_default_policies(),
             }),
             service: service::tests::mock_service_config(),
             ota: ota::tests::mock_ota_config(),

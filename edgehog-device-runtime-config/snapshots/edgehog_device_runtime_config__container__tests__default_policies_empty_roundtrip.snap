@@ -1,0 +1,4 @@
+---
+source: edgehog-device-runtime-config/src/container.rs
+expression: toml_str
+---
