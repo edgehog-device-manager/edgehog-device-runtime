@@ -19,6 +19,7 @@
 //! Service to receive and handle the Astarte events.
 
 use std::fmt::{Debug, Display};
+use std::path::PathBuf;
 
 use astarte_device_sdk::astarte_device_error::Error;
 use astarte_device_sdk::event::FromEventError;
@@ -46,7 +47,7 @@ use crate::{
         deployment::Deployment, device_mapping::DeviceMappingResource,
         device_request::DeviceRequestResource, env_file::EnvFileResource,
         file_bind::FileBindResource, image::ImageResource, network::NetworkResource,
-        volume::VolumeResource,
+        secret::SecretResource, secret_ref::SecretRefResource, volume::VolumeResource,
     },
     store::{StateStore, StoreError},
 };
@@ -93,16 +94,23 @@ pub struct Service<D> {
     client: Docker,
     device: D,
     store: StateStore,
+    store_dir: PathBuf,
 }
 
 impl<D> Service<D> {
     /// Create a new service
     #[must_use]
-    pub fn new(client: Docker, device: D, store: StateStore) -> Self {
+    pub fn new(
+        client: Docker,
+        device: D,
+        store: StateStore,
+        store_dir: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             client,
             device,
             store,
+            store_dir: store_dir.into(),
         }
     }
 
@@ -112,6 +120,7 @@ impl<D> Service<D> {
             store: &mut self.store,
             device: &mut self.device,
             client: &mut self.client,
+            store_dir: &self.store_dir,
         }
     }
 
@@ -178,6 +187,18 @@ impl<D> Service<D> {
             let mut context = self.context(id);
 
             EnvFileResource::publish(&mut context).await?;
+        }
+
+        for id in self.store.load_secrets_to_publish().await? {
+            let mut context = self.context(id);
+
+            SecretResource::publish(&mut context).await?;
+        }
+
+        for id in self.store.load_secret_refs_to_publish().await? {
+            let mut context = self.context(id);
+
+            SecretRefResource::publish(&mut context).await?;
         }
 
         for id in self.store.load_containers_to_publish().await? {
@@ -334,6 +355,10 @@ impl<D> Service<D> {
                 FileBindResource::publish(&mut self.context(*id.uuid())).await
             }
             ResourceType::EnvFile => EnvFileResource::publish(&mut self.context(*id.uuid())).await,
+            ResourceType::Secret => SecretResource::publish(&mut self.context(*id.uuid())).await,
+            ResourceType::SecretRef => {
+                SecretRefResource::publish(&mut self.context(*id.uuid())).await
+            }
             ResourceType::Container => {
                 ContainerResource::publish(&mut self.context(*id.uuid())).await
             }
@@ -443,6 +468,14 @@ impl<D> Service<D> {
 
         for id in deployment.env_files {
             EnvFileResource::check(&mut self.context(id)).await?;
+        }
+
+        for id in deployment.secrets {
+            SecretResource::check(&mut self.context(id)).await?;
+        }
+
+        for id in deployment.secret_refs {
+            SecretRefResource::up(self.context(id)).await?;
         }
 
         for id in deployment.containers.values().copied() {
@@ -620,9 +653,21 @@ impl<D> Service<D> {
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
-        // Delete the deployments in reverse order
+        // Stop and remove the containers in reverse order before cleaning up mounted secret files
         for id in deployment.containers.values().rev().copied() {
-            ContainerResource::down(self.context(id)).await?;
+            ContainerResource::remove(self.context(id)).await?;
+        }
+
+        for id in deployment.secret_refs {
+            SecretRefResource::down(self.context(id)).await?;
+        }
+
+        for id in deployment.secrets {
+            SecretResource::unset(&mut self.context(id)).await?;
+        }
+
+        for id in deployment.containers.values().rev().copied() {
+            ContainerResource::unset(&mut self.context(id)).await?;
         }
 
         for id in deployment.volumes {
@@ -796,12 +841,14 @@ impl<D> Service<D> {
             ResourceType::Image => ImageResource::refresh(&mut ctx).await,
             ResourceType::Volume => VolumeResource::refresh(&mut ctx).await,
             ResourceType::Network => NetworkResource::refresh(&mut ctx).await,
+            ResourceType::SecretRef => SecretRefResource::refresh(&mut ctx).await,
             ResourceType::Container => ContainerResource::refresh(&mut ctx).await,
             ResourceType::Deployment
             | ResourceType::DeviceMapping
             | ResourceType::DeviceRequest
             | ResourceType::FileBind
-            | ResourceType::EnvFile => {
+            | ResourceType::EnvFile
+            | ResourceType::Secret => {
                 debug!("nothing to refresh");
 
                 return;
@@ -884,6 +931,10 @@ pub enum ResourceType {
     FileBind,
     /// Env file resource.
     EnvFile,
+    /// Secret resource.
+    Secret,
+    /// Secret reference resource.
+    SecretRef,
     /// Container resource.
     Container,
     /// Deployment resource.
@@ -902,6 +953,8 @@ impl Display for ResourceType {
             ResourceType::Deployment => write!(f, "Deployment"),
             ResourceType::FileBind => write!(f, "FileBind"),
             ResourceType::EnvFile => write!(f, "EnvFile"),
+            ResourceType::Secret => write!(f, "Secret"),
+            ResourceType::SecretRef => write!(f, "SecretRef"),
         }
     }
 }
@@ -921,6 +974,8 @@ mod tests {
     use bollard::query_parameters::CreateImageOptions;
     use edgehog_store::db;
     use edgehog_store::models::containers::file_bind::{EnvFileStatus, FileBindStatus};
+    use edgehog_store::models::containers::secret::SecretStatus;
+    use edgehog_store::models::containers::secret_ref::SecretRefStatus;
     use futures::{StreamExt, stream};
     use mockall::predicate;
     use pretty_assertions::assert_eq;
@@ -933,6 +988,14 @@ mod tests {
     use crate::network::{Network, NetworkId};
     use crate::properties::deployment::DeploymentStatus;
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
+    use crate::properties::secret::SecretStatus as PropertySecretStatus;
+    use crate::properties::secret::tests::{
+        expect_available_secret_send_status, expect_available_secret_unset,
+    };
+    use crate::properties::secret_ref::SecretRefStatus as PropertySecretRefStatus;
+    use crate::properties::secret_ref::tests::{
+        expect_available_secret_ref_send_status, expect_available_secret_ref_unset,
+    };
     use crate::properties::volume::AvailableVolumeStatus;
     use crate::properties::{
         container::{
@@ -960,6 +1023,8 @@ mod tests {
     use crate::requests::image::tests::create_image_request_event;
     use crate::requests::network::tests::create_network_req;
     use crate::requests::network::tests::create_network_request_event;
+    use crate::requests::secret::tests::{create_secret_event, create_secret_req};
+    use crate::requests::secret_ref::tests::{create_secret_ref_event, create_secret_ref_req};
     use crate::requests::volume::tests::create_volume_req;
     use crate::requests::volume::tests::create_volume_request_event;
     use crate::requests::{
@@ -968,6 +1033,8 @@ mod tests {
     };
     use crate::store::env_file::tests::env_file_to_store;
     use crate::store::file_bind::tests::file_bind_to_store;
+    use crate::store::secret::tests::secret_to_store;
+    use crate::store::secret_ref::tests::secret_ref_to_store;
     use crate::tests::not_found_response;
     use crate::volume::{Volume, VolumeId};
 
@@ -992,7 +1059,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
 
         let handle = ServiceHandle::new(device.clone(), store.clone(), tx);
-        let service = Service::new(client, device, store);
+        let service = Service::new(client, device, store, tempdir.path());
 
         (service, handle, rx)
     }
@@ -1430,6 +1497,7 @@ mod tests {
         let device_request = create_device_request(deployment_id);
         let file_bind = create_file_bind_req(deployment_id);
         let env_file = create_env_file_req(deployment_id);
+        let secret = create_secret_req(deployment_id);
         let container = create_container_req(
             deployment_id,
             &image,
@@ -1440,6 +1508,7 @@ mod tests {
             &file_bind,
             &env_file,
         );
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
 
         let mut client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1468,7 +1537,25 @@ mod tests {
             &mut seq,
             &mut device,
         );
+        expect_available_secret_send_status(
+            &mut device,
+            &mut seq,
+            &secret.id.0,
+            PropertySecretStatus::Received,
+        );
         expect_container(container.id.0, &mut seq, &mut device, &mut client);
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Received,
+        );
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Missing,
+        );
 
         let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
 
@@ -1522,9 +1609,23 @@ mod tests {
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
 
+        // Secret
+        let create_secret_req_ev = create_secret_event(&secret);
+        let req = ContainerRequest::from_event(create_secret_req_ev).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
         // Container
         let create_container_req = create_container_request_event(&container);
         let req = ContainerRequest::from_event(create_container_req).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
+        // Secret ref
+        let create_secret_ref_req_ev = create_secret_ref_event(&secret_ref);
+        let req = ContainerRequest::from_event(create_secret_ref_req_ev).unwrap();
         handle.on_event(&cancel, req).await.unwrap();
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
@@ -1540,10 +1641,15 @@ mod tests {
         store_file_bind.status = FileBindStatus::Published;
         let mut store_env_file = env_file_to_store(env_file);
         store_env_file.status = EnvFileStatus::Published;
+        let mut store_secret = secret_to_store(secret);
+        store_secret.status = SecretStatus::Published;
+        let mut store_secret_ref = secret_ref_to_store(secret_ref);
+        store_secret_ref.status = SecretRefStatus::Published;
         let exp = ContainerResource::new(
             create_container_resource(&container),
             vec![FileBindResource::new(store_file_bind)],
             vec![EnvFileResource::new(store_env_file)],
+            vec![SecretRefResource::new(store_secret_ref, store_secret)],
         );
 
         assert_eq!(resource, exp);
@@ -1562,6 +1668,7 @@ mod tests {
         let device_request = create_device_request(deployment_id);
         let file_bind = create_file_bind_req(deployment_id);
         let env_file = create_env_file_req(deployment_id);
+        let secret = create_secret_req(deployment_id);
         let container = create_container_req(
             deployment_id,
             &image,
@@ -1572,6 +1679,9 @@ mod tests {
             &file_bind,
             &env_file,
         );
+        let mut secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
+        secret_ref.uid = None;
+        secret_ref.gid = None;
 
         let mut client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -1600,7 +1710,25 @@ mod tests {
             &mut seq,
             &mut device,
         );
+        expect_available_secret_send_status(
+            &mut device,
+            &mut seq,
+            &secret.id.0,
+            PropertySecretStatus::Received,
+        );
         expect_container(container.id.0, &mut seq, &mut device, &mut client);
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Received,
+        );
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Missing,
+        );
 
         let endpoint = format!("/{deployment_id}/status");
         device
@@ -1838,6 +1966,19 @@ mod tests {
                 }
             });
 
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Missing,
+        );
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Available,
+        );
+
         client
             .expect_inspect_container()
             .once()
@@ -1894,7 +2035,25 @@ mod tests {
             .in_sequence(&mut seq)
             .withf({
                 let container_id = Some(container.id.to_string());
-                move |opt, _body| opt.as_ref().unwrap().name == container_id
+                let store_dir = tempdir.path().to_path_buf();
+                let secret_ref_id = secret_ref.id.0;
+                move |opt, body| {
+                    let canonical_secret_path = std::fs::canonicalize(
+                        SecretRefResource::file_path(&store_dir, secret_ref_id),
+                    )
+                    .unwrap();
+                    let expected_bind = format!(
+                        "{}:/run/secrets/my_secret:ro,rprivate,rbind,Z",
+                        canonical_secret_path.to_str().unwrap()
+                    );
+
+                    opt.as_ref().unwrap().name == container_id
+                        && body
+                            .host_config
+                            .as_ref()
+                            .and_then(|hc| hc.binds.as_ref())
+                            .is_some_and(|binds| binds.contains(&expected_bind))
+                }
             })
             .returning(|_, _| {
                 Ok(bollard::models::ContainerCreateResponse {
@@ -2082,9 +2241,23 @@ mod tests {
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
 
+        // Secret
+        let create_secret_req_ev = create_secret_event(&secret);
+        let req = ContainerRequest::from_event(create_secret_req_ev).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
         // Container
         let create_container_req = create_container_request_event(&container);
         let req = ContainerRequest::from_event(create_container_req).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
+        // Secret ref
+        let create_secret_ref_req_ev = create_secret_ref_event(&secret_ref);
+        let req = ContainerRequest::from_event(create_secret_ref_req_ev).unwrap();
         handle.on_event(&cancel, req).await.unwrap();
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
@@ -2108,6 +2281,9 @@ mod tests {
         service.on_event(deployment_event).await;
         let start_event = events.recv().await.unwrap();
         service.on_event(start_event).await;
+
+        let secret_file = SecretRefResource::file_path(tempdir.path(), secret_ref.id.0);
+        assert_eq!(tokio::fs::read(&secret_file).await.unwrap(), secret.content);
     }
 
     #[tokio::test]
@@ -2123,6 +2299,7 @@ mod tests {
         let device_request = create_device_request(deployment_id);
         let file_bind = create_file_bind_req(deployment_id);
         let env_file = create_env_file_req(deployment_id);
+        let secret = create_secret_req(deployment_id);
         let container = create_container_req(
             deployment_id,
             &image,
@@ -2133,6 +2310,9 @@ mod tests {
             &file_bind,
             &env_file,
         );
+        let mut secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
+        secret_ref.uid = None;
+        secret_ref.gid = None;
 
         let mut client = Docker::connect().await.unwrap();
         let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
@@ -2161,7 +2341,25 @@ mod tests {
             &mut seq,
             &mut device,
         );
+        expect_available_secret_send_status(
+            &mut device,
+            &mut seq,
+            &secret.id.0,
+            PropertySecretStatus::Received,
+        );
         expect_container(container.id.0, &mut seq, &mut device, &mut client);
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Received,
+        );
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Missing,
+        );
 
         let endpoint = format!("/{}/status", deployment_id);
         device
@@ -2207,6 +2405,15 @@ mod tests {
             &container_prop,
             ContainerStatus::Missing,
         );
+
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Missing,
+        );
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref.id.0);
+        expect_available_secret_unset(&mut device, &mut seq, &secret.id.0);
 
         expect_available_container_unset(&mut device, &mut seq, &container.id);
 
@@ -2403,6 +2610,13 @@ mod tests {
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
 
+        // Secret
+        let create_secret_req_ev = create_secret_event(&secret);
+        let req = ContainerRequest::from_event(create_secret_req_ev).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
         // Container
         let create_container_req = create_container_request_event(&container);
 
@@ -2410,6 +2624,13 @@ mod tests {
 
         handle.on_event(&cancel, req).await.unwrap();
 
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
+        // Secret ref
+        let create_secret_ref_req_ev = create_secret_ref_event(&secret_ref);
+        let req = ContainerRequest::from_event(create_secret_ref_req_ev).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
         let event = events.recv().await.unwrap();
         service.on_event(event).await;
 
@@ -2435,5 +2656,296 @@ mod tests {
 
         let delete_event = events.recv().await.unwrap();
         service.on_event(delete_event).await;
+
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .find_secret(secret.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_deployment_preserving_shared_secret() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_1_id = Uuid::new_v4();
+        let deployment_2_id = Uuid::new_v4();
+
+        let image = create_image_req(deployment_1_id);
+        let volume = create_volume_req(deployment_1_id);
+        let network = create_network_req(deployment_1_id);
+        let device_mapping = create_device_mapping_req(deployment_1_id);
+        let device_request = create_device_request(deployment_1_id);
+        let file_bind = create_file_bind_req(deployment_1_id);
+        let env_file = create_env_file_req(deployment_1_id);
+
+        let mut container_1 = create_container_req(
+            deployment_1_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container_1.network_ids = None;
+        container_1.volume_ids = None;
+        container_1.device_mapping_ids = None;
+        container_1.device_request_ids = None;
+        container_1.file_bind_ids = None;
+        container_1.env_file_ids = None;
+
+        let mut container_2 = create_container_req(
+            deployment_2_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container_2.network_ids = None;
+        container_2.volume_ids = None;
+        container_2.device_mapping_ids = None;
+        container_2.device_request_ids = None;
+        container_2.file_bind_ids = None;
+        container_2.env_file_ids = None;
+
+        let secret = create_secret_req(deployment_1_id);
+        let mut secret_ref_1 =
+            create_secret_ref_req(container_1.id.0, deployment_1_id, secret.id.0);
+        secret_ref_1.uid = None;
+        secret_ref_1.gid = None;
+        let mut secret_ref_2 =
+            create_secret_ref_req(container_2.id.0, deployment_2_id, secret.id.0);
+        secret_ref_2.uid = None;
+        secret_ref_2.gid = None;
+
+        // Pre-create secret_ref_1 file on disk so remove + SecretRefResource::down deletes it.
+        let secret_dir = SecretRefResource::secret_ref_dir(tempdir.path());
+        tokio::fs::create_dir_all(&secret_dir).await.unwrap();
+        let secret_file_1 = SecretRefResource::file_path(tempdir.path(), secret_ref_1.id.0);
+        tokio::fs::write(&secret_file_1, &secret.content)
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            tokio::fs::set_permissions(&secret_file_1, std::fs::Permissions::from_mode(0o444))
+                .await
+                .unwrap();
+        }
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_1_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let running_inspect = bollard::models::ContainerInspectResponse {
+            id: Some("local-container-id-1".to_string()),
+            image: Some(
+                "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"
+                    .to_string(),
+            ),
+            restart_count: Some(0),
+            state: Some(bollard::models::ContainerState {
+                status: Some(bollard::models::ContainerStateStatusEnum::RUNNING),
+                exit_code: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let running_prop =
+            AvailableContainer::with_inspect(&container_1.id, running_inspect.clone());
+
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq(container_1.id.to_string()),
+                predicate::always(),
+            )
+            .return_once(move |_, _| Ok(running_inspect));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &running_prop,
+            ContainerStatus::Running,
+        );
+
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container_1.id,
+            ContainerStatus::Stopping,
+        );
+
+        client
+            .expect_stop_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("local-container-id-1".to_string()),
+                predicate::always(),
+            )
+            .returning(|_, _| Ok(()));
+
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container_1.id,
+            ContainerStatus::Deleting,
+        );
+
+        client
+            .expect_remove_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("local-container-id-1".to_string()),
+                predicate::always(),
+            )
+            .returning(|_, _| Ok(()));
+
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref_1.id.0,
+            PropertySecretRefStatus::Available,
+        );
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref_1.id.0);
+
+        // No SecretResource::unset expectation here: secret is shared with deployment_2.
+        expect_available_container_unset(&mut device, &mut seq, &container_1.id);
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_1_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image).await.unwrap();
+        service.store.create_secret(secret.clone()).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container_1.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .create_container(Box::new(container_2.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .create_secret_ref(secret_ref_1.clone())
+            .await
+            .unwrap();
+        service
+            .store
+            .create_secret_ref(secret_ref_2.clone())
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_1_id),
+                containers: VecReqUuid(vec![container_1.id]),
+            })
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_2_id),
+                containers: VecReqUuid(vec![container_2.id]),
+            })
+            .await
+            .unwrap();
+
+        service.delete(deployment_1_id).await;
+
+        assert!(!tokio::fs::try_exists(&secret_file_1).await.unwrap());
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref_1.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .find_container(container_1.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .find_secret(secret.id.0)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref_2.id.0)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

@@ -40,7 +40,7 @@ use crate::{
     schema::containers::{
         container_device_mappings, container_device_requests, container_env_files,
         container_file_binds, container_networks, container_volumes, containers,
-        deployment_containers, deployment_missing_containers, deployments,
+        deployment_containers, deployment_missing_containers, deployments, secret_refs,
     },
 };
 
@@ -60,16 +60,19 @@ type ContainerResources = LeftJoin<
         LeftJoin<
             LeftJoin<
                 LeftJoin<
-                    LeftJoin<containers::table, container_networks::table>,
-                    container_volumes::table,
+                    LeftJoin<
+                        LeftJoin<containers::table, container_networks::table>,
+                        container_volumes::table,
+                    >,
+                    container_device_mappings::table,
                 >,
-                container_device_mappings::table,
+                container_device_requests::table,
             >,
-            container_device_requests::table,
+            container_file_binds::table,
         >,
-        container_file_binds::table,
+        container_env_files::table,
     >,
-    container_env_files::table,
+    secret_refs::table,
 >;
 type DeploymentResources = InnerJoin<deployment_containers::table, ContainerResources>;
 type FilteredDeploymentJoin = Filter<DeploymentResources, IsNotNull<containers::image_id>>;
@@ -87,7 +90,8 @@ impl Deployment {
                     .left_join(container_device_mappings::table)
                     .left_join(container_device_requests::table)
                     .left_join(container_file_binds::table)
-                    .left_join(container_env_files::table),
+                    .left_join(container_env_files::table)
+                    .left_join(secret_refs::table),
             )
             .filter(containers::image_id.is_not_null())
     }

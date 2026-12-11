@@ -35,6 +35,8 @@ use edgehog_store::models::containers::container::{ContainerStatus, ContainerUli
 use edgehog_store::models::containers::device_mapping::DeviceMapping;
 use edgehog_store::models::containers::device_request::DeviceRequest;
 use edgehog_store::models::containers::file_bind::{EnvFile, FileBind};
+use edgehog_store::models::containers::secret::Secret;
+use edgehog_store::models::containers::secret_ref::SecretRef;
 use edgehog_store::schema::containers::{
     container_add_capabilities, container_binds, container_blkio_device_read_bps,
     container_blkio_device_read_iops, container_blkio_device_write_bps,
@@ -48,7 +50,7 @@ use edgehog_store::schema::containers::{
     container_missing_env_files, container_missing_file_binds, container_missing_networks,
     container_missing_volumes, container_networks, container_port_bindings,
     container_readonly_paths, container_securityopts, container_storage_options, container_sysctls,
-    container_tmpfs, container_ulimits, containers, device_requests, images,
+    container_tmpfs, container_ulimits, containers, device_requests, images, secret_refs, secrets,
 };
 use tracing::{debug, instrument};
 use uuid::Uuid;
@@ -57,6 +59,7 @@ use crate::docker::container::Container as RuntimeContainer;
 use crate::resource::container::ContainerResource;
 use crate::resource::env_file::EnvFileResource;
 use crate::resource::file_bind::FileBindResource;
+use crate::resource::secret_ref::SecretRefResource;
 use crate::store::device_request::load_stored_device_request;
 
 use super::{Result, StateStore};
@@ -461,11 +464,26 @@ impl StateStore {
                     .load_iter::<EnvFile, _>(reader)?
                     .map(|r| r.map(EnvFileResource::new))
                     .collect::<QueryResult<Vec<EnvFileResource>>>()?;
+                let secret_refs_res = secret_refs::table
+                    .inner_join(secrets::table)
+                    .filter(secret_refs::container_id.eq(&id))
+                    .order_by(secret_refs::id)
+                    .select((SecretRef::as_select(), Secret::as_select()))
+                    .load_iter::<(SecretRef<'static>, Secret<'static>), _>(reader)?
+                    .map(|r| {
+                        r.map(|(secret_ref, secret)| SecretRefResource::new(secret_ref, secret))
+                    })
+                    .collect::<QueryResult<Vec<SecretRefResource>>>()?;
 
                 // Validate and normalize the resource
                 resource.normalize();
 
-                let resource = ContainerResource::new(resource, file_binds_res, env_files_res);
+                let resource = ContainerResource::new(
+                    resource,
+                    file_binds_res,
+                    env_files_res,
+                    secret_refs_res,
+                );
 
                 Ok(Some(resource))
             })

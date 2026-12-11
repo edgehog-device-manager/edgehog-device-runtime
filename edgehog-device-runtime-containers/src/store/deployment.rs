@@ -33,7 +33,7 @@ use edgehog_store::schema::containers::{
     container_file_binds, container_missing_device_mappings, container_missing_device_requests,
     container_missing_env_files, container_missing_file_binds, container_missing_images,
     container_missing_networks, container_missing_volumes, container_networks, container_volumes,
-    containers, deployment_containers, deployment_missing_containers, deployments,
+    containers, deployment_containers, deployment_missing_containers, deployments, secret_refs,
 };
 use itertools::Itertools;
 use tracing::{debug, instrument};
@@ -310,6 +310,24 @@ impl StateStore {
                     .map(Uuid::from)
                     .collect();
 
+                let secrets = deployment_containers::table
+                    .inner_join(containers::table.inner_join(secret_refs::table))
+                    .filter(deployment_containers::deployment_id.eq(id))
+                    .select(secret_refs::secret_id)
+                    .load::<SqlUuid>(reader)?
+                    .into_iter()
+                    .map(Uuid::from)
+                    .collect();
+
+                let secret_refs = deployment_containers::table
+                    .inner_join(containers::table.inner_join(secret_refs::table))
+                    .filter(deployment_containers::deployment_id.eq(id))
+                    .select(secret_refs::id)
+                    .load::<SqlUuid>(reader)?
+                    .into_iter()
+                    .map(Uuid::from)
+                    .collect();
+
                 Ok(Some(DeploymentResource {
                     containers,
                     images,
@@ -319,6 +337,8 @@ impl StateStore {
                     device_requests,
                     file_binds,
                     env_files,
+                    secrets,
+                    secret_refs,
                 }))
             })
             .await?;
@@ -450,6 +470,32 @@ impl StateStore {
                     .filter_map(|container_device_request| container_device_request.map(Uuid::from))
                     .collect();
 
+                let secrets = Deployment::join_resources()
+                    .filter(deployment_containers::deployment_id.eq(id))
+                    .select(secret_refs::secret_id.nullable())
+                    .except(
+                        Deployment::join_resources()
+                            .filter(deployment_containers::deployment_id.ne(id))
+                            .select(secret_refs::secret_id.nullable()),
+                    )
+                    .load::<Option<SqlUuid>>(reader)?
+                    .into_iter()
+                    .filter_map(|secret_id| secret_id.map(Uuid::from))
+                    .collect();
+
+                let secret_refs = Deployment::join_resources()
+                    .filter(deployment_containers::deployment_id.eq(id))
+                    .select(secret_refs::id.nullable())
+                    .except(
+                        Deployment::join_resources()
+                            .filter(deployment_containers::deployment_id.ne(id))
+                            .select(secret_refs::id.nullable()),
+                    )
+                    .load::<Option<SqlUuid>>(reader)?
+                    .into_iter()
+                    .filter_map(|secret_ref_id| secret_ref_id.map(Uuid::from))
+                    .collect();
+
                 Ok(Some(DeploymentResource {
                     containers,
                     images,
@@ -459,6 +505,8 @@ impl StateStore {
                     device_requests,
                     file_binds,
                     env_files,
+                    secrets,
+                    secret_refs,
                 }))
             })
             .await?;
@@ -620,6 +668,8 @@ mod tests {
     use crate::requests::file_bind::tests::create_file_bind_req;
     use crate::requests::image::tests::create_image_req;
     use crate::requests::network::tests::create_network_req;
+    use crate::requests::secret::tests::create_secret_req;
+    use crate::requests::secret_ref::tests::create_secret_ref_req;
     use crate::requests::volume::tests::create_volume_req;
     use crate::requests::{ReqUuid, VecReqUuid};
 
@@ -771,10 +821,14 @@ mod tests {
             .unwrap();
         store.create_file_bind(file_bind.clone()).await.unwrap();
         store.create_env_file(env_file.clone()).await.unwrap();
+        let secret = create_secret_req(deployment_id);
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
+        store.create_secret(secret.clone()).await.unwrap();
         store
             .create_container(Box::new(container.clone()))
             .await
             .unwrap();
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
 
         let deployment_id = Uuid::new_v4();
         let deployment = CreateDeployment {
@@ -797,6 +851,8 @@ mod tests {
             device_requests: FxHashSet::from_iter([device_request.id.0]),
             file_binds: FxHashSet::from_iter([file_bind.id.0]),
             env_files: FxHashSet::from_iter([env_file.id.0]),
+            secrets: FxHashSet::from_iter([secret.id.0]),
+            secret_refs: FxHashSet::from_iter([secret_ref.id.0]),
         };
 
         assert_eq!(deployment, exp);
@@ -831,6 +887,13 @@ mod tests {
             &env_file,
         );
 
+        let shared_secret = create_secret_req(deployment_id_1);
+        let unshared_secret = create_secret_req(deployment_id_1);
+        let secret_ref_1 =
+            create_secret_ref_req(container_1.id.0, deployment_id_1, shared_secret.id.0);
+        let secret_ref_unshared =
+            create_secret_ref_req(container_1.id.0, deployment_id_1, unshared_secret.id.0);
+
         store.create_image(image.clone()).await.unwrap();
         store.create_volume(volume.clone()).await.unwrap();
         store.create_network(network.clone()).await.unwrap();
@@ -842,8 +905,15 @@ mod tests {
             .create_device_request(device_request.clone())
             .await
             .unwrap();
+        store.create_secret(shared_secret.clone()).await.unwrap();
+        store.create_secret(unshared_secret.clone()).await.unwrap();
         store
             .create_container(Box::new(container_1.clone()))
+            .await
+            .unwrap();
+        store.create_secret_ref(secret_ref_1.clone()).await.unwrap();
+        store
+            .create_secret_ref(secret_ref_unshared.clone())
             .await
             .unwrap();
 
@@ -864,10 +934,13 @@ mod tests {
             &file_bind,
             &env_file,
         );
+        let secret_ref_2 =
+            create_secret_ref_req(container_2.id.0, deployment_id_2, shared_secret.id.0);
         store
             .create_container(Box::new(container_2.clone()))
             .await
             .unwrap();
+        store.create_secret_ref(secret_ref_2).await.unwrap();
 
         let deployment_2 = CreateDeployment {
             id: ReqUuid(deployment_id_2),
@@ -890,6 +963,8 @@ mod tests {
             device_requests: FxHashSet::default(),
             file_binds: FxHashSet::default(),
             env_files: FxHashSet::default(),
+            secrets: FxHashSet::from_iter([unshared_secret.id.0]),
+            secret_refs: FxHashSet::from_iter([secret_ref_1.id.0, secret_ref_unshared.id.0]),
         };
 
         assert_eq!(res, exp);
@@ -977,6 +1052,8 @@ mod tests {
             device_requests: FxHashSet::from_iter([device_request.id.0]),
             file_binds: FxHashSet::from_iter([file_bind.id.0]),
             env_files: FxHashSet::from_iter([env_file.id.0]),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
         };
 
         assert_eq!(res, exp);
@@ -1082,6 +1159,8 @@ mod tests {
             device_requests: FxHashSet::from_iter([device_request.id.0]),
             file_binds: FxHashSet::from_iter([file_bind.id.0]),
             env_files: FxHashSet::from_iter([env_file.id.0]),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
         };
         assert_eq!(res, exp);
     }
@@ -1146,6 +1225,8 @@ mod tests {
             device_requests: FxHashSet::default(),
             file_binds: FxHashSet::default(),
             env_files: FxHashSet::default(),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
         };
         assert_eq!(res, exp);
     }
@@ -1175,6 +1256,8 @@ mod tests {
         let file_bind_2 = create_file_bind_req(deployment_1_id);
         let env_file_1 = create_env_file_req(deployment_1_id);
         let env_file_2 = create_env_file_req(deployment_1_id);
+        let secret_1 = create_secret_req(deployment_1_id);
+        let secret_2 = create_secret_req(deployment_1_id);
 
         let mut container_1 = create_container_req(
             deployment_1_id,
@@ -1227,6 +1310,10 @@ mod tests {
         for ef in [&env_file_1, &env_file_2] {
             store.create_env_file(ef.clone()).await.unwrap();
         }
+        let secret_ref_1 = create_secret_ref_req(container_1.id.0, deployment_1_id, secret_1.id.0);
+        let secret_ref_2 = create_secret_ref_req(container_2.id.0, deployment_1_id, secret_2.id.0);
+        store.create_secret(secret_1.clone()).await.unwrap();
+        store.create_secret(secret_2.clone()).await.unwrap();
         store
             .create_container(Box::new(container_1.clone()))
             .await
@@ -1235,6 +1322,8 @@ mod tests {
             .create_container(Box::new(container_2.clone()))
             .await
             .unwrap();
+        store.create_secret_ref(secret_ref_1.clone()).await.unwrap();
+        store.create_secret_ref(secret_ref_2.clone()).await.unwrap();
         store
             .create_deployment(CreateDeployment {
                 id: ReqUuid(deployment_1_id),
@@ -1252,6 +1341,7 @@ mod tests {
         let other_dr = create_device_request(deployment_2_id);
         let other_fb = create_file_bind_req(deployment_2_id);
         let other_ef = create_env_file_req(deployment_2_id);
+        let other_secret = create_secret_req(deployment_2_id);
         let other_container = create_container_req(
             deployment_2_id,
             &other_image,
@@ -1262,6 +1352,8 @@ mod tests {
             &other_fb,
             &other_ef,
         );
+        let other_secret_ref =
+            create_secret_ref_req(other_container.id.0, deployment_2_id, other_secret.id.0);
         store.create_image(other_image).await.unwrap();
         store.create_volume(other_volume).await.unwrap();
         store.create_network(other_network).await.unwrap();
@@ -1269,10 +1361,12 @@ mod tests {
         store.create_device_request(other_dr).await.unwrap();
         store.create_file_bind(other_fb).await.unwrap();
         store.create_env_file(other_ef).await.unwrap();
+        store.create_secret(other_secret).await.unwrap();
         store
             .create_container(Box::new(other_container.clone()))
             .await
             .unwrap();
+        store.create_secret_ref(other_secret_ref).await.unwrap();
         store
             .create_deployment(CreateDeployment {
                 id: ReqUuid(deployment_2_id),
@@ -1296,6 +1390,8 @@ mod tests {
             device_requests: FxHashSet::from_iter([device_request_1.id.0, device_request_2.id.0]),
             file_binds: FxHashSet::from_iter([file_bind_1.id.0, file_bind_2.id.0]),
             env_files: FxHashSet::from_iter([env_file_1.id.0, env_file_2.id.0]),
+            secrets: FxHashSet::from_iter([secret_1.id.0, secret_2.id.0]),
+            secret_refs: FxHashSet::from_iter([secret_ref_1.id.0, secret_ref_2.id.0]),
         };
         assert_eq!(res, exp);
     }
@@ -1394,6 +1490,8 @@ mod tests {
             device_requests: FxHashSet::from_iter([device_request.id.0]),
             file_binds: FxHashSet::from_iter([file_bind.id.0]),
             env_files: FxHashSet::from_iter([env_file.id.0]),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
         };
         assert_eq!(res, exp);
     }
