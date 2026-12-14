@@ -48,7 +48,6 @@ pkgsFiles=$(
         <(listPackage "e2e-test") \
         <(listPackage "e2e-test-containers") \
         <(listPackage "e2e-test-forwarder") \
-        <(listPackage "e2e-test-forwarder") \
         <(listPackage "edgehog-device-forwarder-proto") \
         <(listPackage "edgehog-device-runtime-containers") \
         <(listPackage "edgehog-device-runtime-forwarder") \
@@ -59,15 +58,20 @@ pkgsFiles=$(
         <(listPackage "hardware-id-service") \
         <(listPackage "led-manager-service") \
         <(listPackage "proto-codegen") |
-        sort
+        sort -i |
+        uniq
 )
 localFiles=$(
-    git ls-files --recurse-submodules --cached --no-deleted | sort -u
+    git ls-files --recurse-submodules --cached --no-deleted | sort -i | uniq
 )
 
 # List files unique to localFiles and not present in pkgsFiles
 toCopy=$(comm -12 <(echo "$localFiles") <(echo "$pkgsFiles"))
 
+if [[ -z $toCopy ]]; then
+    echo Nothing to check
+    exit
+fi
 cp -v Cargo.toml Cargo.lock "$workingDir"
 
 echo "$toCopy" | while read -r file; do

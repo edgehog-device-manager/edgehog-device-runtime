@@ -73,3 +73,7 @@ component_management:
       name: forwarder
       paths:
         - edgehog-device-runtime-forwarder/**
+      statuses: # the core component has its own statuses
+        - type: project
+          target: auto
+        - type: patch

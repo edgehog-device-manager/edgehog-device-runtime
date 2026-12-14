@@ -81,7 +81,6 @@ Example configuration:
 
 ```toml
 astarte_library = "astarte-device-sdk"
-interfaces_directory = "/usr/share/edgehog/astarte-interfaces/"
 store_directory = "/var/lib/edgehog/"
 download_directory = "/var/tmp/edgehog-updates/"
 [astarte_device_sdk]
@@ -107,7 +106,6 @@ Example configuration:
 
 ```toml
 astarte_library = "astarte-message-hub"
-interfaces_directory = "/usr/share/edgehog/astarte-interfaces/"
 store_directory = "/var/lib/edgehog/"
 download_directory = "/var/tmp/edgehog-updates/"
 [astarte_message_hub]

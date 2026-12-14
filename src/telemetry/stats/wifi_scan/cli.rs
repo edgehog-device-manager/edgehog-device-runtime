@@ -16,29 +16,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use astarte_device_sdk::chrono::Utc;
-use astarte_device_sdk::{Client, IntoAstarteObject};
-use eyre::{Context, Report};
-use tracing::error;
+use eyre::{Context, Report, ensure};
+use tracing::{debug, error};
 use wifiscanner::Wifi;
 
-use crate::data::send_object_with_timestamp;
-use crate::telemetry::sender::TelemetryTask;
-
-pub(crate) const INTERFACE: &str = "io.edgehog.devicemanager.WiFiScanResults";
-
-#[derive(Debug, IntoAstarteObject, PartialEq)]
-#[astarte_object(rename_all = "camelCase")]
-pub struct WifiScanResult {
-    channel: i32,
-    connected: bool,
-    essid: String,
-    mac_address: String,
-    rssi: i32,
-}
+use super::WifiScanResult;
 
 impl WifiScanResult {
-    async fn read() -> impl Iterator<Item = WifiScanResult> {
+    pub(super) async fn read_wifiscanner() -> impl Iterator<Item = WifiScanResult> {
         tokio::task::spawn_blocking(|| {
             wifiscanner::scan().unwrap_or_else(|err| {
                 // wifiscanner::Error doesn't impl Display
@@ -76,60 +61,36 @@ impl TryFrom<Wifi> for WifiScanResult {
 
         let rssi = wifi
             .signal_level
-            .parse()
-            .wrap_err_with(|| format!("rssi value is not a valid i32: {}", wifi.channel))?;
+            .parse::<i32>()
+            .wrap_err_with(|| format!("rssi value is not a valid i32: {}", wifi.signal_level))
+            .or_else(|error| {
+                debug!(%error, "couldn't parse signal_level as i32, trying f64");
+
+                wifi.signal_level
+                    .parse::<f64>()
+                    .wrap_err_with(|| {
+                        format!("rssi value is not a valid f64: {}", wifi.signal_level)
+                    })
+                    .and_then(|value| {
+                        ensure!(value.is_finite(), "rssi value is not finite: {value}");
+                        // should be negative, so we round up and truncate
+                        i32::try_from(value.round() as i64).wrap_err("rssi value too big")
+                    })
+            })?;
 
         Ok(WifiScanResult {
             channel,
             connected: false,
             essid: wifi.ssid,
-            mac_address: wifi.mac,
+            mac_address: wifi.mac.to_lowercase(),
             rssi,
         })
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct WifiScan {}
-
-impl TelemetryTask for WifiScan {
-    async fn send<C>(&mut self, client: &mut C)
-    where
-        C: Client + Send,
-    {
-        for scan in WifiScanResult::read().await {
-            send_object_with_timestamp(client, INTERFACE, "/ap", scan, Utc::now()).await;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
-    use astarte_device_sdk_mock::MockDeviceClient;
-    use mockall::predicate;
-
     use super::*;
-
-    #[tokio::test]
-    async fn wifi_scan_test() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
-
-        client
-            .expect_send_object_with_timestamp()
-            .times(..)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.WiFiScanResults"),
-                predicate::eq("/ap"),
-                predicate::always(),
-                predicate::always(),
-            )
-            .returning(|_, _, _, _| Ok(()));
-
-        WifiScan::default().send(&mut client).await;
-    }
 
     #[test]
     fn get_hashmap_from_wifi_test() {
@@ -151,5 +112,53 @@ mod tests {
                 rssi: -92
             }
         );
+    }
+
+    #[test]
+    fn parses_float_signal_level_and_lowercases_mac() {
+        let wifi = Wifi {
+            mac: "AB:CD:EF:01:23:45".to_string(),
+            ssid: "TestNet".to_string(),
+            channel: "11".to_string(),
+            signal_level: "-55.6".to_string(),
+            security: "WPA2".to_string(),
+        };
+        let res = WifiScanResult::try_from(wifi).unwrap();
+        assert_eq!(
+            res,
+            WifiScanResult {
+                channel: 11,
+                connected: false,
+                essid: "TestNet".to_string(),
+                mac_address: "ab:cd:ef:01:23:45".to_string(),
+                rssi: -56,
+            }
+        );
+
+        let wifi_round_down = Wifi {
+            mac: "00:11:22:33:44:55".to_string(),
+            ssid: "TestNet2".to_string(),
+            channel: "1".to_string(),
+            signal_level: "-92.4".to_string(),
+            security: "Open".to_string(),
+        };
+        assert_eq!(WifiScanResult::try_from(wifi_round_down).unwrap().rssi, -92);
+    }
+
+    #[test]
+    fn rejects_non_finite_and_invalid_signal_level() {
+        for invalid in ["NaN", "inf", "-inf", "invalid"] {
+            let wifi = Wifi {
+                mac: "00:11:22:33:44:55".to_string(),
+                ssid: "TestNet".to_string(),
+                channel: "1".to_string(),
+                signal_level: invalid.to_string(),
+                security: "Open".to_string(),
+            };
+            assert!(
+                WifiScanResult::try_from(wifi).is_err(),
+                "expected error for signal_level={invalid}"
+            );
+        }
     }
 }

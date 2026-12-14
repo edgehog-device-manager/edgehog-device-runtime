@@ -29,6 +29,8 @@ git_release_body = """
 """
 changelog_path = "./CHANGELOG.md"
 repo_url = "https://github.com/edgehog-device-manager/edgehog-device-runtime"
+# Edgehog is a binary
+semver_check = false
 
 [[package]]
 name = "edgehog-device-runtime"
@@ -36,6 +38,20 @@ git_release_name = "v{{ version }}"
 git_tag_name = "v{{ version }}"
 git_tag_enable = true
 git_release_enable = true
+changelog_include = [
+  "cellular-modems-service",
+  "e2e-test",
+  "e2e-test-containers",
+  "e2e-test-forwarder",
+  "edgehog-device-runtime-containers",
+  "edgehog-device-runtime-forwarder",
+  "edgehog-device-runtime-service",
+  "edgehog-device-runtime-store",
+  "edgehog-device-runtime-tls",
+  "edgehogctl",
+  "hardware-id-service",
+  "led-manager-service",
+]
 
 [changelog]
 trim = false
@@ -49,7 +65,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+   http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -64,8 +80,8 @@ SPDX-License-Identifier: Apache-2.0
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 """
 
 body = """
@@ -79,9 +95,8 @@ body = """
     ## [Unreleased]
 {% endif -%}
 
-### `{{ package }}` - [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | filter(attribute="merge_commit", value=false) | group_by(attribute="group") %}
-#### {{ group | upper_first }}
+### {{ group | upper_first }}
 
 {% for commit in commits | unique(attribute="message")  -%}
 {% if commit.scope -%}
@@ -94,7 +109,7 @@ body = """
     - {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}
 {% endif -%}
 {% endfor -%}
-{% endfor %}
+{% endfor -%}
 """
 
 commit_parsers = [
