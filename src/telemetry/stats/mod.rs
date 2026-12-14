@@ -1,12 +1,12 @@
 // This file is part of Edgehog.
 //
-// Copyright 2025 SECO Mind Srl
+// Copyright 2025, 2026 SECO Mind Srl
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//    http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -34,7 +34,7 @@ pub(crate) mod battery_status;
 pub(crate) mod container;
 pub(crate) mod storage_usage;
 pub(crate) mod system_status;
-#[cfg(feature = "wifiscanner")]
+#[cfg(any(feature = "wifiscanner", all(feature = "zbus", target_os = "linux")))]
 pub(crate) mod wifi_scan;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,9 +52,6 @@ where
     SystemStatusTelemetry::default().send(client).await;
 
     StorageUsage::default().send(client).await;
-
-    #[cfg(feature = "wifiscanner")]
-    self::wifi_scan::WifiScan::default().send(client).await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -188,6 +185,10 @@ mod tests {
             (
                 "io.edgehog.devicemanager.BatteryStatus",
                 TelemetryInterface::BatteryStatus,
+            ),
+            (
+                "io.edgehog.devicemanager.WiFiScanResults",
+                TelemetryInterface::WiFiScanResults,
             ),
             (
                 "io.edgehog.devicemanager.apps.stats.ContainerBlkio",
