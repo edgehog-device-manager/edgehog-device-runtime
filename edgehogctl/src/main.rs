@@ -26,20 +26,24 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use self::astarte::Astarte;
+use self::config::EdgehogConfig;
 use self::file_transfer::FileTransfer;
 use self::jobs::Jobs;
 use self::service::Service;
+use self::ota::Ota;
 
 mod astarte;
 mod client;
+mod config;
 mod file_transfer;
 mod jobs;
 mod service;
+mod ota;
 
 #[derive(Debug, clap::Parser)]
 struct Cli {
-    /// Path to the device configuration file.
-    #[clap(long, global = true)]
+    /// Path to the Edgehog device runtime configuration file
+    #[arg(short, long, global = true)]
     config: Option<PathBuf>,
 
     #[clap(subcommand)]
@@ -61,10 +65,6 @@ enum Command {
     },
     #[clap(alias = "j")]
     Jobs {
-        /// Storage directory for the database
-        #[clap(long)]
-        storage_dir: PathBuf,
-
         /// Jobs commands
         #[clap(subcommand)]
         command: Jobs,
@@ -74,6 +74,11 @@ enum Command {
         /// Service commands
         #[clap(subcommand)]
         command: Service,
+    },
+    Ota {
+        /// OTA commands
+        #[clap(subcommand)]
+        command: Box<Ota>,
     },
 }
 
@@ -110,15 +115,13 @@ async fn main() -> eyre::Result<()> {
     };
 
     match cli.command {
-        Command::Astarte { command } => command.run().await?,
-        Command::FileTransfer { command } => {
-            command.transfer().await?;
-        }
-        Command::Jobs {
-            storage_dir,
-            command,
-        } => command.run(&storage_dir).await?,
-        Command::Service { command } => command.run(&config).await?,
+    Command::Astarte { command } => command.run(&config).await?,
+    Command::FileTransfer { command } => {
+        command.transfer(&config).await?;
+    }
+    Command::Jobs { command } => command.run(&config).await?,
+    Command::Service { command } => command.run(&config).await?,
+    Command::Ota { command } => command.run(&config).await?,
     }
 
     Ok(())
@@ -139,6 +142,7 @@ mod tests {
             "data.json",
         ])
         .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
         assert!(matches!(
             cli.command,
             Command::Astarte {
@@ -148,16 +152,23 @@ mod tests {
 
         let cli = Cli::try_parse_from([
             "edgehogctl",
+            "-c",
+            "config.toml",
             "astarte",
             "send-data",
-            "--config",
-            "config.toml",
+            "--astarte-url",
+            "http://localhost:4003",
+            "--realm",
+            "prod",
+            "--device-id",
+            "dev-1",
             "--token",
             "jwt-token",
             "--curl",
             "data.json",
         ])
         .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
         assert!(matches!(
             cli.command,
             Command::Astarte {
@@ -183,6 +194,232 @@ mod tests {
             Command::Service {
                 command: Service::Reload
             }
+        ));
+
+        let cli = Cli::try_parse_from(["edgehogctl", "astarte", "send-data", "data.json"]).unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::Astarte {
+                command: Astarte::SendData(_)
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_ota_update_cli() {
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "update",
+            "--config",
+            "config.toml",
+            "http://example.com/ota.raucb",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Update(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "update",
+            "--config",
+            "config.toml",
+            "--device-id",
+            "dev-1",
+            "--astarte-url",
+            "http://localhost:4003",
+            "--realm",
+            "prod",
+            "--token",
+            "jwt",
+            "--request-id",
+            "04bf491c-af94-4e9d-813f-ebeebfb856a6",
+            "http://example.com/ota.raucb",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Update(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "update",
+            "--device-id",
+            "dev-1",
+            "http://example.com/ota.raucb",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Update(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "update",
+            "http://example.com/ota.raucb",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Update(_))
+        ));
+    }
+
+    #[test]
+    fn parse_ota_cancel_cli() {
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "cancel",
+            "--config",
+            "config.toml",
+            "04bf491c-af94-4e9d-813f-ebeebfb856a6",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Cancel(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "cancel",
+            "--config",
+            "config.toml",
+            "--device-id",
+            "dev-1",
+            "04bf491c-af94-4e9d-813f-ebeebfb856a6",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Cancel(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "ota",
+            "cancel",
+            "04bf491c-af94-4e9d-813f-ebeebfb856a6",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::Ota { command } if matches!(*command, Ota::Cancel(_))
+        ));
+    }
+
+    #[test]
+    fn parse_jobs_cli() {
+        let cli = Cli::try_parse_from(["edgehogctl", "jobs", "list"]).unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::Jobs {
+                command: Jobs::List
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["edgehogctl", "-c", "config.toml", "jobs", "list"]).unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::Jobs {
+                command: Jobs::List
+            }
+        ));
+
+        assert!(
+            Cli::try_parse_from(["edgehogctl", "jobs", "--storage-dir", "/tmp", "list"]).is_err()
+        );
+    }
+
+    #[test]
+    fn parse_file_transfer_cli() {
+        let cli = Cli::try_parse_from(["edgehogctl", "file-transfer", "storage"]).unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::FileTransfer { command } if matches!(*command, FileTransfer::Storage)
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "--config",
+            "config.toml",
+            "file-transfer",
+            "storage",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::FileTransfer { command } if matches!(*command, FileTransfer::Storage)
+        ));
+
+        assert!(
+            Cli::try_parse_from(["edgehogctl", "file-transfer", "storage", "/tmp/storage"])
+                .is_err()
+        );
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "file-transfer",
+            "download",
+            "--astarte-url",
+            "http://localhost:4003",
+            "--realm",
+            "prod",
+            "--device-id",
+            "dev-1",
+            "--token",
+            "jwt",
+            "http://example.com/file.bin",
+            "local.bin",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::FileTransfer { command } if matches!(*command, FileTransfer::Download(_))
+        ));
+
+        let cli = Cli::try_parse_from([
+            "edgehogctl",
+            "-c",
+            "config.toml",
+            "file-transfer",
+            "upload",
+            "http://example.com/upload",
+        ])
+        .unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+        assert!(matches!(
+            cli.command,
+            Command::FileTransfer { command } if matches!(*command, FileTransfer::Upload(_))
+        ));
+
+        let cli = Cli::try_parse_from(["edgehogctl", "file-transfer", "format-stream", "file.bin"])
+            .unwrap();
+        assert_eq!(cli.config, None);
+        assert!(matches!(
+            cli.command,
+            Command::FileTransfer { command } if matches!(*command, FileTransfer::FormatStream { .. })
         ));
     }
 }
