@@ -44,6 +44,7 @@ use edgehog_store::models::containers::container::{
     ContainerBlkioWeightDevice, ContainerPortBindData, ContainerRestartPolicy, ContainerUlimit,
 };
 use edgehog_store::models::containers::device_mapping::DeviceMapping as StoreDeviceMapping;
+
 use eyre::Context;
 use futures::StreamExt;
 use tracing::{debug, info, instrument, trace, warn};
@@ -51,6 +52,8 @@ use uuid::Uuid;
 
 use crate::client::*;
 use crate::store::device_request::StoredDeviceRequest;
+use crate::store::network_options::create_endpoint_settings;
+use edgehog_store::models::containers::network_options::StoredNetworkOptions;
 
 /// Error for the container operations.
 #[non_exhaustive]
@@ -497,6 +500,20 @@ impl Container {
             });
     }
 
+    pub(crate) fn add_network_options(&mut self, stored_network_options: StoredNetworkOptions) {
+        let endpoint_config = self
+            .req
+            .networking_config
+            .get_or_insert_default()
+            .endpoints_config
+            .get_or_insert_default();
+
+        let network_id = stored_network_options.basic_types.network_id.to_string();
+        let endpoint = create_endpoint_settings(stored_network_options);
+
+        endpoint_config.insert(network_id, endpoint);
+    }
+
     pub(crate) fn add_cmd(&mut self, cmds: Vec<String>) {
         if cmds.is_empty() {
             return;
@@ -820,9 +837,9 @@ impl Container {
     #[instrument(skip_all)]
     pub async fn create(&mut self, client: &Client) -> Result<(), ContainerError> {
         debug!("creating the {}", self);
-
         let options = CreateContainerOptions::from(&*self);
         let config = self.req.clone();
+
         let res = client
             .create_container(Some(options), *config)
             .await

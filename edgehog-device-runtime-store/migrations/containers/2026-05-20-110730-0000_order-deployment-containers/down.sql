@@ -8,10 +8,11 @@ CREATE TABLE IF NOT EXISTS deployment_containers_old (
     PRIMARY KEY (deployment_id, container_id)
 );
 
-INSERT OR IGNORE INTO deployment_containers_old (
-    deployment_id,
-    container_id
-)
+INSERT OR IGNORE INTO
+    deployment_containers_old (
+        deployment_id,
+        container_id
+    )
 SELECT
     deployment_id,
     container_id
@@ -27,10 +28,11 @@ CREATE TABLE IF NOT EXISTS deployment_missing_containers_old (
     PRIMARY KEY (deployment_id, container_id)
 );
 
-INSERT OR IGNORE INTO deployment_missing_containers_old (
-    deployment_id,
-    container_id
-)
+INSERT OR IGNORE INTO
+    deployment_missing_containers_old (
+        deployment_id,
+        container_id
+    )
 SELECT
     deployment_id,
     container_id

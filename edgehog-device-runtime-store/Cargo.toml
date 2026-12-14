@@ -27,8 +27,8 @@ description.workspace = true
 
 [dependencies]
 deadpool = { workspace = true, default-features = false, features = [
-    "rt_tokio_1",
-    "managed",
+  "rt_tokio_1",
+  "managed",
 ] }
 diesel = { workspace = true, features = ["sqlite", "uuid", "64-column-tables"] }
 diesel_migrations = { workspace = true, features = ["sqlite"] }

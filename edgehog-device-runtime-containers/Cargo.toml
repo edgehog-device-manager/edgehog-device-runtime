@@ -38,11 +38,11 @@ edgehog-store = { workspace = true, features = ["containers"] }
 eyre.workspace = true
 futures.workspace = true
 http-body = { workspace = true, optional = true }
-rustc-hash.workspace = true
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 itertools.workspace = true
 mockall = { workspace = true, optional = true }
+rustc-hash.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "fs", "io-util"] }
