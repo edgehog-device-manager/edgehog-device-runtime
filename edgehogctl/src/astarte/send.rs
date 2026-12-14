@@ -24,63 +24,35 @@ use color_eyre::{
     eyre::{WrapErr, eyre},
     owo_colors::OwoColorize,
 };
-use eyre::OptionExt;
 use reqwest::header;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 use url::Url;
 
-use crate::client::{ApiData, gen_jwt_token, http_client};
-
-/// Subset of the Edgehog device runtime configuration file needed to reach Astarte.
-#[derive(Debug, Deserialize, Clone, Default)]
-struct Config {
-    astarte_device_sdk: Option<DeviceSdkArgs>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct DeviceSdkArgs {
-    /// The Astarte realm the device belongs to.
-    realm: Option<String>,
-    /// A unique ID for the device.
-    device_id: Option<String>,
-    /// URL to the Astarte pairing API.
-    pairing_url: Option<Url>,
-}
+use crate::client::{ApiData, AstarteArgs, append_interface_path, http_client};
+use crate::config::EdgehogConfig;
 
 #[derive(Debug, Clone, clap::Args)]
 pub(crate) struct SendData {
-    /// Edgehog device config
-    #[arg(long)]
-    config: PathBuf,
+    #[command(flatten)]
+    astarte: AstarteArgs,
     /// Prints the requests as "curl" commands.
     #[arg(long, default_value_t = false)]
     curl: bool,
-    /// Astarte JWT token (if omitted, generated via `astartectl utils gen-jwt all-realm-apis`).
-    #[arg(long)]
-    token: Option<String>,
     /// Path to a json file containing the data to send.
     data: PathBuf,
 }
 
 impl SendData {
     #[instrument(skip_all)]
-    pub(crate) async fn run(self) -> eyre::Result<()> {
-        let config = tokio::fs::read_to_string(&self.config)
-            .await
-            .wrap_err_with(|| format!("couldn't read config file {}", self.config.display()))?;
-        let config: Config = toml::from_str(&config)
-            .wrap_err_with(|| format!("couldn't parse config file {}", self.config.display()))?;
-
-        let client = ApiClient::new(config)?;
+    pub(crate) async fn run(self, config: &EdgehogConfig) -> eyre::Result<()> {
+        let base_url = self.astarte.interfaces_base_url(config)?;
+        let client = ApiClient::new(base_url)?;
 
         if self.curl {
             client.print_curl(&self.data).await?;
         } else {
-            let token = match self.token {
-                Some(token) => token,
-                None => gen_jwt_token().await?,
-            };
+            let token = self.astarte.token().await?;
             client.read(&self.data, &token).await?;
         }
 
@@ -95,37 +67,10 @@ struct ApiClient {
 }
 
 impl ApiClient {
-    fn new(config: Config) -> eyre::Result<Self> {
-        let url = Self::build_base_url(config)?;
+    fn new(url: Url) -> eyre::Result<Self> {
         let client = http_client()?;
 
         Ok(Self { client, url })
-    }
-
-    fn build_base_url(config: Config) -> eyre::Result<Url> {
-        let config = config
-            .astarte_device_sdk
-            .ok_or_eyre("missing astarte configuration")?;
-
-        let realm = config.realm.ok_or_eyre("missing realm")?;
-        let device_id = config.device_id.ok_or_eyre("missing device id")?;
-
-        let mut url = config.pairing_url.ok_or_eyre("missing pairing url")?;
-        url.path_segments_mut()
-            .map_err(|()| eyre!("invalid url"))?
-            // Remove trailing empty segment (if any) and `pairing`
-            .pop_if_empty()
-            .pop()
-            .extend([
-                "appengine",
-                "v1",
-                &realm,
-                "devices",
-                &device_id,
-                "interfaces",
-            ]);
-
-        Ok(url)
     }
 
     async fn send<T>(&self, token: &str, interface: &str, path: &str, data: T) -> eyre::Result<()>
@@ -162,16 +107,7 @@ impl ApiClient {
     }
 
     fn interface_url(&self, interface: &str, path: &str) -> eyre::Result<Url> {
-        let mut url = self.url.clone();
-        url.path_segments_mut()
-            .map_err(|()| eyre!("couldn't get the url path {}", self.url))?
-            .push(interface)
-            .extend(
-                path.trim_start_matches('/')
-                    .split('/')
-                    .filter(|segment| !segment.is_empty()),
-            );
-        Ok(url)
+        append_interface_path(self.url.clone(), interface, path)
     }
 
     async fn read(&self, path: &Path, token: &str) -> eyre::Result<()> {
@@ -233,55 +169,31 @@ struct EventsFile {
 
 #[cfg(test)]
 mod tests {
+    use edgehog_config::ConfigFile;
+    use edgehog_config::sdk::DeviceSdkConfig;
+
     use super::*;
 
-    fn sample_config(pairing_url: &str) -> Config {
-        Config {
-            astarte_device_sdk: Some(DeviceSdkArgs {
+    fn sample_config(pairing_url: &str) -> EdgehogConfig {
+        EdgehogConfig::from_file(ConfigFile {
+            astarte_device_sdk: Some(DeviceSdkConfig {
                 realm: Some("test".to_string()),
                 device_id: Some("device-123".to_string()),
                 pairing_url: Some(Url::parse(pairing_url).unwrap()),
+                ..Default::default()
             }),
-        }
-    }
-
-    #[test]
-    fn build_base_url_strips_pairing_segment() {
-        let url = ApiClient::build_base_url(sample_config("http://api.astarte.localhost/pairing"))
-            .unwrap();
-        assert_eq!(
-            url.as_str(),
-            "http://api.astarte.localhost/appengine/v1/test/devices/device-123/interfaces"
-        );
-
-        let url_trailing =
-            ApiClient::build_base_url(sample_config("http://api.astarte.localhost/pairing/"))
-                .unwrap();
-        assert_eq!(
-            url_trailing.as_str(),
-            "http://api.astarte.localhost/appengine/v1/test/devices/device-123/interfaces"
-        );
-    }
-
-    #[test]
-    fn build_base_url_missing_fields_returns_err() {
-        assert!(ApiClient::build_base_url(Config::default()).is_err());
-
-        let missing_realm = Config {
-            astarte_device_sdk: Some(DeviceSdkArgs {
-                realm: None,
-                device_id: Some("device-123".to_string()),
-                pairing_url: Some(Url::parse("http://api.astarte.localhost/pairing").unwrap()),
-            }),
-        };
-        assert!(ApiClient::build_base_url(missing_realm).is_err());
+            ..Default::default()
+        })
     }
 
     #[test]
     fn interface_url_handles_single_and_multi_segment_paths() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        let client = ApiClient::new(sample_config("http://api.astarte.localhost/pairing")).unwrap();
+        let base_url = AstarteArgs::default()
+            .interfaces_base_url(&sample_config("http://api.astarte.localhost/pairing"))
+            .unwrap();
+        let client = ApiClient::new(base_url).unwrap();
 
         let single = client
             .interface_url("io.edgehog.devicemanager.apps.CreateImageRequest", "/image")
