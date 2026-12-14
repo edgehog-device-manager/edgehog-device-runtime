@@ -16,21 +16,19 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
-use diesel::{ExpressionMethods, RunQueryDsl, delete, insert_or_ignore_into, update};
+use diesel::dsl::exists;
+use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl, delete, insert_into, select, update};
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::container::ContainerMissingDeviceMapping;
-use edgehog_store::models::containers::device_mapping::DeviceMapping;
-use edgehog_store::models::containers::device_mapping::DeviceMappingStatus;
-use edgehog_store::schema::containers::{container_device_mappings, device_mappings};
+use edgehog_store::models::containers::device_mapping::{DeviceMapping, DeviceMappingStatus};
+use edgehog_store::schema::containers::device_mappings;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::requests::device_mapping::CreateDeviceMapping;
 
-use super::{Result, StateStore};
+use super::{Result, StateStore, StoreError};
 
 impl StateStore {
     /// Stores the device mapping received from the CreateRequest
@@ -43,19 +41,14 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(device_mappings::table)
-                    .values(&dm_value)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_device_mappings::table)
-                    .values(ContainerMissingDeviceMapping::find_by_device_mapping(
-                        &dm_value.id,
-                    ))
-                    .execute(writer)?;
-
-                delete(ContainerMissingDeviceMapping::find_by_device_mapping(
-                    &dm_value.id,
-                ))
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(device_mappings::table)
+                        .values(&dm_value)
+                        .on_conflict(device_mappings::id)
+                        .do_update()
+                        .set(&dm_value),
+                    device_mappings::status.eq(DeviceMappingStatus::Missing),
+                )
                 .execute(writer)?;
 
                 Ok(())
@@ -63,6 +56,22 @@ impl StateStore {
             .await?;
 
         Ok(())
+    }
+
+    /// Returns `true` if the device mapping exists in the store with [`DeviceMappingStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_device_mapping_missing(&self, device_mapping_id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    DeviceMapping::find_id(&SqlUuid::new(device_mapping_id))
+                        .filter(device_mappings::status.eq(DeviceMappingStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
     }
 
     /// Updates the state of a device_mapping
@@ -74,9 +83,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(DeviceMapping::find_id(&SqlUuid::new(device_mapping_id)))
-                    .set(device_mappings::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    DeviceMapping::find_id(&SqlUuid::new(device_mapping_id))
+                        .filter(device_mappings::status.ne(DeviceMappingStatus::Missing)),
+                )
+                .set(device_mappings::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -135,9 +147,9 @@ impl From<CreateDeviceMapping> for DeviceMapping {
         Self {
             id: SqlUuid::new(id),
             status: DeviceMappingStatus::default(),
-            path_on_host,
-            path_in_container,
             cgroup_permissions: c_group_permissions.and_then(|s| s.into()),
+            path_on_host: Some(path_on_host),
+            path_in_container: Some(path_in_container),
         }
     }
 }
@@ -154,10 +166,13 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     async fn find_device_mapping(store: &StateStore, id: Uuid) -> Option<DeviceMapping> {
+        use diesel::HasQuery;
+
         store
             .handle
             .for_read(move |reader| {
-                DeviceMapping::find_id(&SqlUuid::new(id))
+                DeviceMapping::query()
+                    .filter(device_mappings::id.eq(SqlUuid::new(id)))
                     .first::<DeviceMapping>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -193,9 +208,9 @@ pub(crate) mod tests {
         let exp = DeviceMapping {
             id: SqlUuid::new(device_mapping_id),
             status: DeviceMappingStatus::Received,
-            path_on_host: "/dev/tty12".to_string(),
-            path_in_container: "/dev/tty12".to_string(),
             cgroup_permissions: Some("mvr".to_string()),
+            path_on_host: Some("/dev/tty12".to_string()),
+            path_in_container: Some("/dev/tty12".to_string()),
         };
 
         assert_eq!(res, exp);
@@ -233,9 +248,9 @@ pub(crate) mod tests {
         let exp = DeviceMapping {
             id: SqlUuid::new(device_mapping_id),
             status: DeviceMappingStatus::Published,
-            path_on_host: "/dev/tty12".to_string(),
-            path_in_container: "/dev/tty12".to_string(),
             cgroup_permissions: Some("mvr".to_string()),
+            path_on_host: Some("/dev/tty12".to_string()),
+            path_in_container: Some("/dev/tty12".to_string()),
         };
 
         assert_eq!(res, exp);

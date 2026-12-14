@@ -18,16 +18,16 @@
 
 use std::str::FromStr;
 
-use diesel::{ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into};
-use diesel::{QueryDsl, update};
+use diesel::dsl::exists;
+use diesel::{
+    ExpressionMethods, HasQuery, NullableExpressionMethods, OptionalExtension, QueryDsl,
+    RunQueryDsl, delete, insert_into, select, update,
+};
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::image::{ImageStatus, PullPolicy};
-use edgehog_store::{
-    models::containers::{container::ContainerMissingImage, image::Image},
-    schema::containers::{container_missing_images, containers, images},
-};
+use edgehog_store::models::containers::image::{Image, ImageStatus, PullPolicy};
+use edgehog_store::schema::containers::images;
 use tracing::{instrument, trace};
 use uuid::Uuid;
 
@@ -47,21 +47,15 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(images::table)
-                    .values(&image)
-                    .execute(writer)?;
-
-                update(containers::table)
-                    .set(containers::image_id.eq(image.id))
-                    .filter(
-                        containers::id.eq_any(
-                            ContainerMissingImage::find_by_image(&image.id)
-                                .select(container_missing_images::container_id),
-                        ),
-                    )
-                    .execute(writer)?;
-
-                delete(ContainerMissingImage::find_by_image(&image.id)).execute(writer)?;
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(images::table)
+                        .values(&image)
+                        .on_conflict(images::id)
+                        .do_update()
+                        .set(&image),
+                    images::status.eq(ImageStatus::Missing),
+                )
+                .execute(writer)?;
 
                 Ok(())
             })
@@ -70,14 +64,33 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the image exists in the store with [`ImageStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_image_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Image::find_id(&SqlUuid::new(id))
+                        .filter(images::status.eq(ImageStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     /// Updates the status of a image
     #[instrument(skip(self))]
     pub(crate) async fn update_image_status(&self, id: Uuid, status: ImageStatus) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Image::find_id(&SqlUuid::new(id)))
-                    .set(images::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    Image::find_id(&SqlUuid::new(id))
+                        .filter(images::status.ne(ImageStatus::Missing)),
+                )
+                .set(images::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -97,9 +110,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Image::find_id(&SqlUuid::new(id)))
-                    .set(images::local_id.eq(local_id))
-                    .execute(writer)?;
+                let updated = update(
+                    Image::find_id(&SqlUuid::new(id))
+                        .filter(images::status.ne(ImageStatus::Missing)),
+                )
+                .set(images::local_id.eq(local_id))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -132,20 +148,26 @@ impl StateStore {
         let image = self
             .handle
             .for_read(move |reader| {
-                let image: Option<Image> =
-                    Image::find_id(&SqlUuid::new(id)).first(reader).optional()?;
+                let image: Option<Image> = Image::query()
+                    .filter(images::id.eq(SqlUuid::new(id)))
+                    .filter(images::status.ne(ImageStatus::Missing))
+                    .first(reader)
+                    .optional()?;
 
                 Ok(image)
             })
-            .await?
+            .await?;
+
+        image
             .map(|img| {
-                let pull_policy = img.pull_policy;
-                let img = ContainerImage::from(img);
+                let pull_policy = img.pull_policy.ok_or_else(|| StoreError::Conversion {
+                    ctx: format!("missing pull_policy for image {}", img.id),
+                })?;
+                let img = ContainerImage::try_from(img)?;
 
-                ImageResource::new(img, pull_policy)
-            });
-
-        Ok(image)
+                Ok(ImageResource::new(img, pull_policy))
+            })
+            .transpose()
     }
 
     /// Fetches the images that need to be published
@@ -178,7 +200,9 @@ impl StateStore {
             .for_read(|reader| {
                 images::table
                     .filter(images::local_id.eq(local_id))
-                    .select((images::id, images::reference))
+                    .filter(images::status.ne(ImageStatus::Missing))
+                    .filter(images::reference.is_not_null())
+                    .select((images::id, images::reference.assume_not_null()))
                     .first::<(SqlUuid, String)>(reader)
                     .map(|(id, reference)| (*id, reference))
                     .optional()
@@ -213,16 +237,22 @@ impl TryFrom<CreateImage> for Image {
             id: SqlUuid::new(id),
             local_id: None,
             status: ImageStatus::default(),
-            reference,
             registry_auth,
-            pull_policy,
+            reference: Some(reference),
+            pull_policy: Some(pull_policy),
         })
     }
 }
 
-impl From<Image> for ContainerImage {
-    fn from(value: Image) -> Self {
-        Self::new(value.local_id, value.reference, value.registry_auth)
+impl TryFrom<Image> for ContainerImage {
+    type Error = StoreError;
+
+    fn try_from(value: Image) -> std::result::Result<Self, Self::Error> {
+        let reference = value.reference.ok_or_else(|| StoreError::Conversion {
+            ctx: format!("missing reference for image {}", value.id),
+        })?;
+
+        Ok(Self::new(value.local_id, reference, value.registry_auth))
     }
 }
 
@@ -240,7 +270,8 @@ pub(crate) mod tests {
         store
             .handle
             .for_read(move |reader| {
-                Image::find_id(&SqlUuid::new(id))
+                Image::query()
+                    .filter(images::id.eq(SqlUuid::new(id)))
                     .first::<Image>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -275,9 +306,9 @@ pub(crate) mod tests {
             id: SqlUuid::new(image_id),
             local_id: None,
             status: ImageStatus::Received,
-            reference: "postgres:15".to_string(),
             registry_auth: None,
-            pull_policy: PullPolicy::Always,
+            reference: Some("postgres:15".to_string()),
+            pull_policy: Some(PullPolicy::Always),
         };
 
         assert_eq!(res, exp)
@@ -318,9 +349,9 @@ pub(crate) mod tests {
             id: SqlUuid::new(image_id),
             local_id: Some(local_id),
             status: ImageStatus::Published,
-            reference: "postgres:15".to_string(),
             registry_auth: None,
-            pull_policy: PullPolicy::Always,
+            reference: Some("postgres:15".to_string()),
+            pull_policy: Some(PullPolicy::Always),
         };
 
         assert_eq!(res, exp)
@@ -378,6 +409,6 @@ pub(crate) mod tests {
         };
 
         let image = Image::try_from(create_image).unwrap();
-        assert_eq!(image.pull_policy, exp);
+        assert_eq!(image.pull_policy, Some(exp));
     }
 }

@@ -17,25 +17,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use bollard::models::{EndpointIpamConfig, EndpointSettings};
-use diesel::{ExpressionMethods, RunQueryDsl, delete, insert_or_ignore_into, prelude::*, update};
+use diesel::dsl::exists;
+use diesel::{
+    BoolExpressionMethods, ExpressionMethods, QueryDsl, RunQueryDsl, delete, insert_or_ignore_into,
+    prelude::*, select, update,
+};
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
+use edgehog_store::models::containers::container::Container;
+use edgehog_store::models::containers::network::Network;
 use edgehog_store::models::containers::network_options::NetworkOptionsStatus;
 use edgehog_store::models::containers::network_options::{
     NetworkOptions, NetworkOptionsAlias, NetworkOptionsDnsName, NetworkOptionsDriverOpt,
     NetworkOptionsLink, NetworkOptionsLinkLocalIp, StoredNetworkOptions,
 };
 use edgehog_store::schema::containers::{
-    network_options, network_options_aliases, network_options_dns_names,
-    network_options_driver_opts, network_options_link_local_ips, network_options_links,
+    containers, network_options, network_options_aliases, network_options_dns_names,
+    network_options_driver_opts, network_options_link_local_ips, network_options_links, networks,
 };
-use tracing::instrument;
+use tracing::{debug, instrument};
 use uuid::Uuid;
 
 use crate::requests::network_options::CreateNetworkOptions;
 
-use super::{Result, StateStore};
+use super::{Result, StateStore, StoreError};
 
 impl StateStore {
     /// Stores the network options received from the CreateRequest
@@ -48,35 +54,88 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(network_options::table)
+                let already_exists = select(exists(
+                    network_options::table.filter(
+                        network_options::id
+                            .eq(stored_network_options.basic_types.id)
+                            .or(network_options::network_id
+                                .eq(stored_network_options.basic_types.network_id)
+                                .and(
+                                    network_options::container_id
+                                        .eq(stored_network_options.basic_types.container_id),
+                                )),
+                    ),
+                ))
+                .get_result::<bool>(writer)?;
+
+                if already_exists {
+                    debug!("network options already exist");
+
+                    return Ok(());
+                }
+
+                insert_or_ignore_into(containers::table)
+                    .values(Container::missing(
+                        stored_network_options.basic_types.container_id,
+                    ))
+                    .execute(writer)?;
+
+                insert_or_ignore_into(networks::table)
+                    .values(Network::missing(
+                        stored_network_options.basic_types.network_id,
+                    ))
+                    .execute(writer)?;
+
+                let modified = insert_or_ignore_into(network_options::table)
                     .values(&stored_network_options.basic_types)
                     .execute(writer)?;
 
-                insert_or_ignore_into(network_options_link_local_ips::table)
-                    .values(stored_network_options.link_local_ips)
-                    .execute(writer)?;
+                if modified > 0 {
+                    insert_or_ignore_into(network_options_link_local_ips::table)
+                        .values(stored_network_options.link_local_ips)
+                        .execute(writer)?;
 
-                insert_or_ignore_into(network_options_links::table)
-                    .values(&stored_network_options.links)
-                    .execute(writer)?;
+                    insert_or_ignore_into(network_options_links::table)
+                        .values(&stored_network_options.links)
+                        .execute(writer)?;
 
-                insert_or_ignore_into(network_options_driver_opts::table)
-                    .values(&stored_network_options.driver_opts)
-                    .execute(writer)?;
+                    insert_or_ignore_into(network_options_driver_opts::table)
+                        .values(&stored_network_options.driver_opts)
+                        .execute(writer)?;
 
-                insert_or_ignore_into(network_options_dns_names::table)
-                    .values(&stored_network_options.dns_names)
-                    .execute(writer)?;
+                    insert_or_ignore_into(network_options_dns_names::table)
+                        .values(&stored_network_options.dns_names)
+                        .execute(writer)?;
 
-                insert_or_ignore_into(network_options_aliases::table)
-                    .values(&stored_network_options.aliases)
-                    .execute(writer)?;
+                    insert_or_ignore_into(network_options_aliases::table)
+                        .values(&stored_network_options.aliases)
+                        .execute(writer)?;
+                }
 
                 Ok(())
             })
             .await?;
 
         Ok(())
+    }
+
+    /// Returns `true` if the network options exist in the store with [`NetworkOptionsStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_network_options_missing(
+        &self,
+        network_options_id: Uuid,
+    ) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    NetworkOptions::find_id(&SqlUuid::new(network_options_id))
+                        .filter(network_options::status.eq(NetworkOptionsStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
     }
 
     /// Updates the state of a network_options
@@ -88,9 +147,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(NetworkOptions::find_id(&SqlUuid::new(network_options_id)))
-                    .set(network_options::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    NetworkOptions::find_id(&SqlUuid::new(network_options_id))
+                        .filter(network_options::status.ne(NetworkOptionsStatus::Missing)),
+                )
+                .set(network_options::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -125,6 +187,7 @@ impl StateStore {
             .for_read(move |reader| {
                 let network_options = network_options::table
                     .select(network_options::id)
+                    .filter(network_options::status.eq(NetworkOptionsStatus::Received))
                     .load::<SqlUuid>(reader)?;
 
                 Ok(network_options)
@@ -610,5 +673,150 @@ pub(crate) mod tests {
         };
 
         assert_eq!(endpoint, exp);
+    }
+
+    #[tokio::test]
+    async fn should_store_before_container_and_network() {
+        let tmp = TempDir::with_prefix("network_options_out_of_order").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        let network_options = create_network_options_req(
+            deployment_id,
+            Uuid::from(container.id),
+            Uuid::from(network.id),
+        );
+
+        // Create network_options BEFORE container and network
+        store
+            .create_network_options(Box::new(network_options.clone()))
+            .await
+            .unwrap();
+
+        assert!(store.is_container_missing(container.id.0).await.unwrap());
+        assert!(store.is_network_missing(network.id.0).await.unwrap());
+        assert!(
+            !store
+                .is_network_options_missing(network_options.id.0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store.load_network_options_to_publish().await.unwrap(),
+            vec![SqlUuid::new(network_options.id.0)]
+        );
+
+        let stored = find_stored_network_options(&store, network_options.id.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored.basic_types,
+            expected_network_options(
+                network_options.id.0,
+                container.id.0,
+                network.id.0,
+                NetworkOptionsStatus::Received,
+            )
+        );
+        assert_eq!(stored.link_local_ips.len(), 2);
+        assert_eq!(stored.links.len(), 2);
+        assert_eq!(stored.aliases.len(), 2);
+        assert_eq!(stored.driver_opts.len(), 2);
+        assert_eq!(stored.dns_names.len(), 3);
+
+        // Hydrate the missing network and container afterward
+        store.create_network(network.clone()).await.unwrap();
+        store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        assert!(!store.is_container_missing(container.id.0).await.unwrap());
+        assert!(!store.is_network_missing(network.id.0).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn should_preserve_published_and_avoid_orphans_on_duplicate() {
+        let tmp = TempDir::with_prefix("network_options_duplicate").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let network_id = Uuid::new_v4();
+        let network_options = create_network_options_req(deployment_id, container_id, network_id);
+
+        store
+            .create_network_options(Box::new(network_options.clone()))
+            .await
+            .unwrap();
+        store
+            .update_network_options_status(network_options.id.0, NetworkOptionsStatus::Published)
+            .await
+            .unwrap();
+
+        // Only Received rows should be returned by load_network_options_to_publish
+        assert!(
+            store
+                .load_network_options_to_publish()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Duplicate with same id but different container/network must not insert orphan missing rows
+        let other_container = Uuid::new_v4();
+        let other_network = Uuid::new_v4();
+        let mut dup_by_id =
+            create_network_options_req(deployment_id, other_container, other_network);
+        dup_by_id.id = network_options.id;
+        store
+            .create_network_options(Box::new(dup_by_id))
+            .await
+            .unwrap();
+
+        assert!(!store.is_container_missing(other_container).await.unwrap());
+        assert!(!store.is_network_missing(other_network).await.unwrap());
+
+        // Duplicate with same (network_id, container_id) and different id must not insert
+        let mut dup_by_pair = create_network_options_req(deployment_id, container_id, network_id);
+        dup_by_pair.id = ReqUuid(Uuid::new_v4());
+        store
+            .create_network_options(Box::new(dup_by_pair.clone()))
+            .await
+            .unwrap();
+
+        assert!(
+            find_stored_network_options(&store, dup_by_pair.id.0)
+                .await
+                .is_none()
+        );
+        let kept = find_stored_network_options(&store, network_options.id.0)
+            .await
+            .unwrap();
+        assert_eq!(kept.basic_types.status, NetworkOptionsStatus::Published);
     }
 }

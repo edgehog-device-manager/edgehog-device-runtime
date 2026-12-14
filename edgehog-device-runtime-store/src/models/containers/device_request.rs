@@ -21,7 +21,7 @@
 use std::fmt::Display;
 
 use diesel::{
-    Insertable, Queryable, Selectable,
+    AsChangeset, HasQuery, Insertable, Queryable, Selectable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
     dsl::exists,
@@ -40,10 +40,11 @@ use crate::{
 };
 
 /// A list of requests for devices to be sent to device drivers.
-#[derive(Debug, Clone, Insertable, Queryable, Selectable, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::device_requests)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 #[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct DeviceRequest {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
@@ -55,6 +56,18 @@ pub struct DeviceRequest {
     pub driver: Option<String>,
     /// Path in the container for the device.
     pub count: Option<i64>,
+}
+
+impl DeviceRequest {
+    /// Creates a missing [`DeviceRequest`] placeholder with only its id and [`DeviceRequestStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: DeviceRequestStatus::Missing,
+            driver: None,
+            count: None,
+        }
+    }
 }
 
 impl QueryModel for DeviceRequest {
@@ -128,6 +141,8 @@ pub enum DeviceRequestStatus {
     Received = 0,
     /// The device_request was acknowledged
     Published = 1,
+    /// Referenced by a container, but the device request has not been received yet.
+    Missing = 2,
 }
 
 impl Display for DeviceRequestStatus {
@@ -135,6 +150,7 @@ impl Display for DeviceRequestStatus {
         match self {
             DeviceRequestStatus::Received => write!(f, "Received"),
             DeviceRequestStatus::Published => write!(f, "Published"),
+            DeviceRequestStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -152,6 +168,7 @@ impl TryFrom<i16> for DeviceRequestStatus {
         match value {
             0 => Ok(DeviceRequestStatus::Received),
             1 => Ok(DeviceRequestStatus::Published),
+            2 => Ok(DeviceRequestStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -189,6 +206,7 @@ mod tests {
         let variants = [
             DeviceRequestStatus::Received,
             DeviceRequestStatus::Published,
+            DeviceRequestStatus::Missing,
         ];
 
         for exp in variants {

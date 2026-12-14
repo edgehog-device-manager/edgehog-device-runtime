@@ -16,16 +16,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use diesel::dsl::exists;
 use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
 use diesel::{
-    ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into, update,
+    ExpressionMethods, HasQuery, OptionalExtension, RunQueryDsl, delete, insert_into,
+    insert_or_ignore_into, select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::container::ContainerMissingNetwork;
 use edgehog_store::models::containers::network::{Network, NetworkDriverOpts, NetworkStatus};
-use edgehog_store::schema::containers::{container_networks, network_driver_opts, networks};
+use edgehog_store::schema::containers::{network_driver_opts, networks};
 use itertools::Itertools;
 use tracing::instrument;
 use uuid::Uuid;
@@ -44,25 +45,41 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(networks::table)
+                let modified = insert_into(networks::table)
                     .values(&network)
+                    .on_conflict(networks::id)
+                    .do_update()
+                    .set(&network)
+                    .filter(networks::status.eq(NetworkStatus::Missing))
                     .execute(writer)?;
 
-                insert_or_ignore_into(network_driver_opts::table)
-                    .values(opts)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_networks::table)
-                    .values(ContainerMissingNetwork::find_by_network(&network.id))
-                    .execute(writer)?;
-
-                delete(ContainerMissingNetwork::find_by_network(&network.id)).execute(writer)?;
+                if modified > 0 {
+                    insert_or_ignore_into(network_driver_opts::table)
+                        .values(opts)
+                        .execute(writer)?;
+                }
 
                 Ok(())
             })
             .await?;
 
         Ok(())
+    }
+
+    /// Returns `true` if the network exists in the store with [`NetworkStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_network_missing(&self, network_id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Network::find_id(&SqlUuid::new(network_id))
+                        .filter(networks::status.eq(NetworkStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
     }
 
     /// Updates the state of a network
@@ -74,9 +91,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Network::find_id(&SqlUuid::new(network_id)))
-                    .set(networks::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    Network::find_id(&SqlUuid::new(network_id))
+                        .filter(networks::status.ne(NetworkStatus::Missing)),
+                )
+                .set(networks::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -96,9 +116,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Network::find_id(&SqlUuid::new(network_id)))
-                    .set(networks::local_id.eq(local_id))
-                    .execute(writer)?;
+                let updated = update(
+                    Network::find_id(&SqlUuid::new(network_id))
+                        .filter(networks::status.ne(NetworkStatus::Missing)),
+                )
+                .set(networks::local_id.eq(local_id))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -149,10 +172,30 @@ impl StateStore {
             .handle
             .for_read(move |reader| {
                 let id = SqlUuid::new(network_id);
-                let Some(network) = Network::find_id(&id).first::<Network>(reader).optional()?
+                let Some(network) = Network::query()
+                    .filter(networks::id.eq(id))
+                    .filter(networks::status.ne(NetworkStatus::Missing))
+                    .first::<Network>(reader)
+                    .optional()?
                 else {
                     return Ok(None);
                 };
+
+                let driver = network.driver.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing driver for network {}", network.id),
+                    })
+                })?;
+                let internal = network.internal.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing internal flag for network {}", network.id),
+                    })
+                })?;
+                let enable_ipv6 = network.enable_ipv6.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing enable_ipv6 flag for network {}", network.id),
+                    })
+                })?;
 
                 let driver_opts = network_driver_opts::table
                     .filter(network_driver_opts::network_id.eq(id))
@@ -164,9 +207,9 @@ impl StateStore {
                 Ok(Some(NetworkResource::new(ContainerNetwork::new(
                     network.local_id,
                     *network.id,
-                    network.driver,
-                    network.internal,
-                    network.enable_ipv6,
+                    driver,
+                    internal,
+                    enable_ipv6,
                     driver_opts,
                 ))))
             })
@@ -212,9 +255,9 @@ impl From<CreateNetwork> for Network {
             id: SqlUuid::new(id),
             local_id: None,
             status: NetworkStatus::default(),
-            driver: driver.to_string(),
-            internal: internal.unwrap_or_default(),
-            enable_ipv6: enable_ipv6.unwrap_or_default(),
+            driver: Some(driver.to_string()),
+            internal: Some(internal.unwrap_or_default()),
+            enable_ipv6: Some(enable_ipv6.unwrap_or_default()),
         }
     }
 }
@@ -261,7 +304,8 @@ pub(crate) mod tests {
         store
             .handle
             .for_read(move |reader| {
-                Network::find_id(&SqlUuid::new(id))
+                Network::query()
+                    .filter(networks::id.eq(SqlUuid::new(id)))
                     .first::<Network>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -317,9 +361,9 @@ pub(crate) mod tests {
             id: SqlUuid::new(network_id),
             local_id: None,
             status: NetworkStatus::Received,
-            driver: "bridge".to_string(),
-            internal: true,
-            enable_ipv6: false,
+            driver: Some("bridge".to_string()),
+            internal: Some(true),
+            enable_ipv6: Some(false),
         };
 
         assert_eq!(res, exp);
@@ -368,9 +412,9 @@ pub(crate) mod tests {
             id: SqlUuid::new(network_id),
             local_id: None,
             status: NetworkStatus::Published,
-            driver: "bridge".to_string(),
-            internal: true,
-            enable_ipv6: false,
+            driver: Some("bridge".to_string()),
+            internal: Some(true),
+            enable_ipv6: Some(false),
         };
 
         assert_eq!(res, exp);

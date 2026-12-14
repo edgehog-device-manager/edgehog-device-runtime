@@ -22,7 +22,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use diesel::{
-    Insertable, Queryable, Selectable,
+    AsChangeset, HasQuery, Insertable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
     dsl::exists,
@@ -40,10 +40,11 @@ use crate::{
 };
 
 /// Container image with the authentication to pull it.
-#[derive(Debug, Clone, Insertable, Queryable, Selectable, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::images)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 #[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct Image {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
@@ -51,14 +52,28 @@ pub struct Image {
     pub local_id: Option<String>,
     /// Status of the image.
     pub status: ImageStatus,
+    /// Base64 encoded JSON for the registry auth.
+    pub registry_auth: Option<String>,
     /// Image reference to be pulled.
     ///
     /// It's in the form of: `docker.io/library/postgres:15-alpine`
-    pub reference: String,
-    /// Base64 encoded JSON for the registry auth.
-    pub registry_auth: Option<String>,
+    pub reference: Option<String>,
     /// Pulling policy for pulled images
-    pub pull_policy: PullPolicy,
+    pub pull_policy: Option<PullPolicy>,
+}
+
+impl Image {
+    /// Creates a missing [`Image`] placeholder with only its id and [`ImageStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            local_id: None,
+            status: ImageStatus::Missing,
+            registry_auth: None,
+            reference: None,
+            pull_policy: None,
+        }
+    }
 }
 
 impl QueryModel for Image {
@@ -87,6 +102,8 @@ pub enum ImageStatus {
     Published = 1,
     /// Created on the runtime.
     Pulled = 2,
+    /// Referenced by a container, but the image request has not been received yet.
+    Missing = 3,
 }
 
 impl Display for ImageStatus {
@@ -95,6 +112,7 @@ impl Display for ImageStatus {
             ImageStatus::Received => write!(f, "Received"),
             ImageStatus::Published => write!(f, "Published"),
             ImageStatus::Pulled => write!(f, "Pulled"),
+            ImageStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -113,6 +131,7 @@ impl TryFrom<i32> for ImageStatus {
             0 => Ok(ImageStatus::Received),
             1 => Ok(ImageStatus::Published),
             2 => Ok(ImageStatus::Pulled),
+            3 => Ok(ImageStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -228,6 +247,7 @@ mod tests {
             ImageStatus::Received,
             ImageStatus::Published,
             ImageStatus::Pulled,
+            ImageStatus::Missing,
         ];
 
         for exp in variants {

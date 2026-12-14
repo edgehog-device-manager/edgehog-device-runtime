@@ -16,9 +16,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
+use diesel::dsl::exists;
 use diesel::{
-    ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into, update,
+    ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, RunQueryDsl, delete, insert_into,
+    select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
@@ -30,7 +31,7 @@ use uuid::Uuid;
 
 use crate::requests::secret::CreateSecret;
 
-use super::{Result, StateStore};
+use super::{Result, StateStore, StoreError};
 
 impl StateStore {
     /// Stores the secret received from the CreateRequest
@@ -40,9 +41,15 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(secrets::table)
-                    .values(&value)
-                    .execute(writer)?;
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(secrets::table)
+                        .values(&value)
+                        .on_conflict(secrets::id)
+                        .do_update()
+                        .set(&value),
+                    secrets::status.eq(SecretStatus::Missing),
+                )
+                .execute(writer)?;
 
                 Ok(())
             })
@@ -51,12 +58,30 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the secret exists in the store with [`SecretStatus::Missing`].
+    #[instrument(skip_all, fields(%id))]
+    pub(crate) async fn is_secret_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Secret::find_id(&SqlUuid::new(id))
+                        .filter(secrets::status.eq(SecretStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     #[instrument(skip_all, fields(%id))]
     pub(crate) async fn find_secret(&self, id: Uuid) -> Result<Option<Secret<'static>>> {
         let secret = self
             .handle
             .for_read(move |reader| {
-                Secret::find_id(&SqlUuid::new(id))
+                Secret::query()
+                    .filter(secrets::id.eq(SqlUuid::new(id)))
+                    .filter(secrets::status.ne(SecretStatus::Missing))
                     .first::<Secret>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -75,9 +100,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Secret::find_id(&SqlUuid::new(secret_id)))
-                    .set(secrets::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    Secret::find_id(&SqlUuid::new(secret_id))
+                        .filter(secrets::status.ne(SecretStatus::Missing)),
+                )
+                .set(secrets::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -133,7 +161,7 @@ impl From<CreateSecret> for Secret<'static> {
         Self {
             id: SqlUuid::new(id),
             status: SecretStatus::default(),
-            content: content.into(),
+            content: Some(content.into()),
         }
     }
 }
@@ -152,7 +180,7 @@ pub(crate) mod tests {
         Secret {
             id: secret.id.0.into(),
             status: SecretStatus::Received,
-            content: secret.content.into(),
+            content: Some(secret.content.into()),
         }
     }
 
@@ -262,5 +290,74 @@ pub(crate) mod tests {
         let res = store.load_secrets_to_publish().await.unwrap();
 
         assert!(res.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_hydrate_missing_secret() {
+        let tmp = TempDir::with_prefix("hydrate_missing_secret").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle.clone());
+
+        let deployment_id = Uuid::new_v4();
+        let secret = create_secret_req(deployment_id);
+
+        handle
+            .for_write({
+                let id = SqlUuid::new(secret.id.0);
+                move |writer| {
+                    insert_into(secrets::table)
+                        .values(Secret::missing(id))
+                        .execute(writer)?;
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
+
+        assert!(store.is_secret_missing(secret.id.0).await.unwrap());
+        assert!(store.find_secret(secret.id.0).await.unwrap().is_none());
+        assert!(store.load_secrets_to_publish().await.unwrap().is_empty());
+
+        store.create_secret(secret.clone()).await.unwrap();
+
+        assert!(!store.is_secret_missing(secret.id.0).await.unwrap());
+        assert_eq!(
+            store.find_secret(secret.id.0).await.unwrap().unwrap(),
+            secret_to_store(secret.clone())
+        );
+        assert_eq!(
+            store.load_secrets_to_publish().await.unwrap(),
+            vec![SqlUuid::new(secret.id.0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn should_preserve_published_on_duplicate() {
+        let tmp = TempDir::with_prefix("duplicate_secret").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let mut secret = create_secret_req(deployment_id);
+        let original_content = secret.content.clone();
+        store.create_secret(secret.clone()).await.unwrap();
+        store
+            .update_secret_status(secret.id.0, SecretStatus::Published)
+            .await
+            .unwrap();
+
+        secret.content = b"different-secret".to_vec();
+        store.create_secret(secret.clone()).await.unwrap();
+
+        let found = store.find_secret(secret.id.0).await.unwrap().unwrap();
+        assert_eq!(found.status, SecretStatus::Published);
+        assert_eq!(found.content.as_deref(), Some(original_content.as_slice()));
+        assert!(store.load_secrets_to_publish().await.unwrap().is_empty());
     }
 }

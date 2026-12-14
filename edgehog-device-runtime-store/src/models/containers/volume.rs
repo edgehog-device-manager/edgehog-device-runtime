@@ -21,7 +21,7 @@
 use std::fmt::Display;
 
 use diesel::{
-    Insertable, Queryable, Selectable,
+    AsChangeset, HasQuery, Insertable, Queryable, Selectable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
     dsl::exists,
@@ -40,18 +40,32 @@ use crate::{
 };
 
 /// Container volume with driver configuration.
-#[derive(Debug, Clone, Insertable, Identifiable, Queryable, Selectable, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, Identifiable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::volumes)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct Volume {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
     /// Status of the volume.
     pub status: VolumeStatus,
     /// Driver to use for the volume.
-    pub driver: String,
+    pub driver: Option<String>,
     /// Reclaim policy of the volume.
-    pub reclaim_policy: ReclaimPolicy,
+    pub reclaim_policy: Option<ReclaimPolicy>,
+}
+
+impl Volume {
+    /// Creates a missing [`Volume`] placeholder with only its id and [`VolumeStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: VolumeStatus::Missing,
+            driver: None,
+            reclaim_policy: None,
+        }
+    }
 }
 
 /// Container reclaim policy
@@ -174,6 +188,8 @@ pub enum VolumeStatus {
     Created = 2,
     /// The volume has to be deleted.
     Deleting = 3,
+    /// Referenced by a container, but the volume request has not been received yet.
+    Missing = 4,
 }
 
 impl Display for VolumeStatus {
@@ -183,6 +199,7 @@ impl Display for VolumeStatus {
             VolumeStatus::Published => write!(f, "Published"),
             VolumeStatus::Created => write!(f, "Created"),
             VolumeStatus::Deleting => write!(f, "Deleting"),
+            VolumeStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -202,6 +219,7 @@ impl TryFrom<i32> for VolumeStatus {
             1 => Ok(VolumeStatus::Published),
             2 => Ok(VolumeStatus::Created),
             3 => Ok(VolumeStatus::Deleting),
+            4 => Ok(VolumeStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -242,6 +260,7 @@ mod tests {
     #[case(VolumeStatus::Published)]
     #[case(VolumeStatus::Created)]
     #[case(VolumeStatus::Deleting)]
+    #[case(VolumeStatus::Missing)]
     fn should_convert_status(#[case] exp: VolumeStatus) {
         let val = i32::from(exp);
 

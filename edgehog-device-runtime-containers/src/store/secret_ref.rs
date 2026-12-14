@@ -18,16 +18,19 @@
 
 use std::path::{Component, Path};
 
-use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
+use diesel::dsl::exists;
 use diesel::{
-    ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into, update,
+    ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl, delete, insert_or_ignore_into,
+    select, update,
 };
 use edgehog_store::conversions::{SqlU32, SqlUuid};
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
+use edgehog_store::models::containers::container::Container;
+use edgehog_store::models::containers::secret::Secret;
 use edgehog_store::models::containers::secret_ref::{SecretRef, SecretRefStatus};
-use edgehog_store::schema::containers::secret_refs;
-use tracing::{error, instrument};
+use edgehog_store::schema::containers::{containers, secret_refs, secrets};
+use tracing::{debug, error, instrument};
 use uuid::Uuid;
 
 use crate::requests::secret_ref::CreateSecretRef;
@@ -42,6 +45,23 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
+                let already_exists =
+                    select(exists(SecretRef::find_id(&value.id))).get_result::<bool>(writer)?;
+
+                if already_exists {
+                    debug!("secret ref already exists");
+
+                    return Ok(());
+                }
+
+                insert_or_ignore_into(containers::table)
+                    .values(Container::missing(value.container_id))
+                    .execute(writer)?;
+
+                insert_or_ignore_into(secrets::table)
+                    .values(Secret::missing(value.secret_id))
+                    .execute(writer)?;
+
                 insert_or_ignore_into(secret_refs::table)
                     .values(&value)
                     .execute(writer)?;
@@ -53,12 +73,45 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the secret ref exists in the store with [`SecretRefStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_secret_ref_missing(&self, secret_ref_id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    SecretRef::find_id(&SqlUuid::new(secret_ref_id))
+                        .filter(secret_refs::status.eq(SecretRefStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
+    /// Returns `true` if the secret ref exists in the store and is not [`SecretRefStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn check_secret_ref_exists(&self, secret_ref_id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    SecretRef::find_id(&SqlUuid::new(secret_ref_id))
+                        .filter(secret_refs::status.ne(SecretRefStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     #[instrument(skip_all, fields(%id))]
     pub(crate) async fn find_secret_ref(&self, id: Uuid) -> Result<Option<SecretRef<'static>>> {
         let secret_ref = self
             .handle
             .for_read(move |reader| {
                 SecretRef::find_id(&SqlUuid::new(id))
+                    .filter(secret_refs::status.ne(SecretRefStatus::Missing))
                     .first::<SecretRef>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -77,9 +130,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(SecretRef::find_id(&SqlUuid::new(secret_ref_id)))
-                    .set(secret_refs::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    SecretRef::find_id(&SqlUuid::new(secret_ref_id))
+                        .filter(secret_refs::status.ne(SecretRefStatus::Missing)),
+                )
+                .set(secret_refs::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -285,27 +341,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn should_err_missing_secret() {
-        let tmp = TempDir::with_prefix("store_secret_ref_missing").unwrap();
-        let db_file = tmp.path().join("state.db");
-        let db_file = db_file.to_str().unwrap();
-
-        let handle = db::Handle::open(db_file).await.unwrap();
-        let store = StateStore::new(handle.clone());
-
-        let deployment_id = Uuid::new_v4();
-        let container_id = Uuid::new_v4();
-        insert_test_container(&handle, container_id).await;
-
-        let secret = create_secret_req(deployment_id);
-        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret.id.0);
-
-        store.create_secret_ref(secret_ref).await.unwrap_err();
-    }
-
-    #[tokio::test]
-    async fn should_err_missing_container() {
-        let tmp = TempDir::with_prefix("store_secret_ref_missing_container").unwrap();
+    async fn should_store_before_container_and_secret() {
+        let tmp = TempDir::with_prefix("store_secret_ref_out_of_order").unwrap();
         let db_file = tmp.path().join("state.db");
         let db_file = db_file.to_str().unwrap();
 
@@ -313,13 +350,90 @@ pub(crate) mod tests {
         let store = StateStore::new(handle);
 
         let deployment_id = Uuid::new_v4();
-        let secret = create_secret_req(deployment_id);
-        store.create_secret(secret.clone()).await.unwrap();
-
         let container_id = Uuid::new_v4();
+        let secret = create_secret_req(deployment_id);
         let secret_ref = create_secret_ref_req(container_id, deployment_id, secret.id.0);
 
-        store.create_secret_ref(secret_ref).await.unwrap_err();
+        // Create secret_ref BEFORE container and secret exist
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
+
+        assert!(store.is_container_missing(container_id).await.unwrap());
+        assert!(store.is_secret_missing(secret.id.0).await.unwrap());
+        assert!(!store.is_secret_ref_missing(secret_ref.id.0).await.unwrap());
+        assert!(store.find_secret(secret.id.0).await.unwrap().is_none());
+        assert!(store.load_secrets_to_publish().await.unwrap().is_empty());
+        assert_eq!(
+            store.load_secret_refs_to_publish().await.unwrap(),
+            vec![SqlUuid::new(secret_ref.id.0)]
+        );
+        assert_eq!(
+            store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .unwrap(),
+            secret_ref_to_store(secret_ref)
+        );
+
+        // Hydrate secret afterward
+        store.create_secret(secret.clone()).await.unwrap();
+        assert!(!store.is_secret_missing(secret.id.0).await.unwrap());
+        assert!(store.find_secret(secret.id.0).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn should_preserve_published_and_avoid_orphans_on_duplicate() {
+        let tmp = TempDir::with_prefix("secret_ref_duplicate").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
+        store
+            .update_secret_ref_status(secret_ref.id.0, SecretRefStatus::Published)
+            .await
+            .unwrap();
+
+        assert!(
+            store
+                .load_secret_refs_to_publish()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Duplicate with same id but different container/secret must not insert orphan missing rows
+        let other_container = Uuid::new_v4();
+        let other_secret = Uuid::new_v4();
+        let mut dup_by_id = create_secret_ref_req(other_container, deployment_id, other_secret);
+        dup_by_id.id = secret_ref.id;
+        store.create_secret_ref(dup_by_id).await.unwrap();
+
+        assert!(!store.is_container_missing(other_container).await.unwrap());
+        assert!(!store.is_secret_missing(other_secret).await.unwrap());
+        assert!(
+            store
+                .load_secret_refs_to_publish()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SecretRefStatus::Published
+        );
     }
 
     #[tokio::test]

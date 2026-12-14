@@ -130,13 +130,33 @@ type Result<T> = std::result::Result<T, ResourceError>;
 
 pub(crate) trait Resource<D>: Sized
 where
-    D: Client + Sync + 'static,
+    D: Client + Send + Sync + 'static,
 {
     /// Publish a resource status.
     fn publish(ctx: &mut Context<'_, D>) -> impl Future<Output = Result<()>> + Send;
 
+    /// Check if the resource has `Missing` status in the store.
+    fn is_missing(ctx: &Context<'_, D>) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Delete the resource from the store without unsetting Astarte properties.
+    fn delete_store(ctx: &mut Context<'_, D>) -> impl Future<Output = Result<()>> + Send;
+
     /// Unset and delete the resource.
     fn unset(ctx: &mut Context<'_, D>) -> impl Future<Output = Result<()>> + Send;
+
+    /// Clean up the resource: if missing in the store, delete from the store only;
+    /// otherwise unset its Astarte property and delete from the store.
+    fn clean_up(ctx: &mut Context<'_, D>) -> impl Future<Output = Result<()>> + Send {
+        async {
+            if Self::is_missing(ctx).await? {
+                debug!("resource is missing in store, deleting from store");
+
+                Self::delete_store(ctx).await
+            } else {
+                Self::unset(ctx).await
+            }
+        }
+    }
 }
 
 pub(crate) trait Create<D>: Resource<D>
@@ -242,6 +262,16 @@ where
         Self::handle_error(&mut ctx, res).await?;
 
         Ok(())
+    }
+
+    async fn teardown(mut ctx: Context<'_, D>) -> Result<()> {
+        if Self::is_missing(&ctx).await? {
+            debug!("resource is missing in store, cleaning up");
+
+            return Self::delete_store(&mut ctx).await;
+        }
+
+        Self::down(ctx).await
     }
 
     /// Utility to handle an error in an operation

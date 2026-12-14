@@ -58,12 +58,21 @@ where
 
         Ok(())
     }
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_network_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_network(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableNetwork::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_network(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 

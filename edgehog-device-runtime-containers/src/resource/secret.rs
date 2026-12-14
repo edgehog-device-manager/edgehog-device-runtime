@@ -33,7 +33,7 @@ impl SecretResource {
     where
         D: Client + Send + Sync + 'static,
     {
-        if ctx.store.find_secret(ctx.id).await?.is_none() {
+        let Some(secret) = ctx.store.find_secret(ctx.id).await? else {
             error!("secret not found in database");
 
             if let Err(err) = AvailableSecret::new(&ctx.id)
@@ -46,6 +46,23 @@ impl SecretResource {
             return Err(ResourceError::Missing {
                 id: ctx.id,
                 resource: "secret",
+            });
+        };
+
+        if secret.content.is_none() {
+            error!("secret content is missing");
+
+            if let Err(err) = AvailableSecret::new(&ctx.id)
+                .send_status(ctx.device, PropertyStatus::Error)
+                .await
+            {
+                error!(%err, "couldn't set secret status to error");
+            }
+
+            return Err(ResourceError::Invalid {
+                id: ctx.id,
+                resource: "secret",
+                ctx: "missing secret content",
             });
         }
 
@@ -68,12 +85,22 @@ where
 
         Ok(())
     }
+
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_secret_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_secret(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableSecret::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_secret(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 
@@ -211,5 +238,85 @@ mod tests {
                 resource: "secret"
             } if err_id == id
         ));
+    }
+
+    #[tokio::test]
+    async fn should_err_check_db_missing_secret() {
+        use crate::requests::secret_ref::tests::create_secret_ref_req;
+
+        let tempdir = TempDir::new().unwrap();
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        let db_file = tempdir.path().join("state.db");
+        let handle = db::Handle::open(&db_file).await.unwrap();
+        let mut store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+        store.create_secret_ref(secret_ref).await.unwrap();
+
+        assert!(store.is_secret_missing(secret_id).await.unwrap());
+
+        expect_available_secret_send_status(
+            &mut device,
+            &mut seq,
+            &secret_id,
+            PropertyStatus::Error,
+        );
+
+        let mut ctx = Context {
+            id: secret_id,
+            store: &mut store,
+            device: &mut device,
+            client: &client,
+            store_dir: tempdir.path(),
+        };
+
+        let err = SecretResource::check(&mut ctx).await.unwrap_err();
+        assert!(matches!(
+            err,
+            ResourceError::Missing {
+                id: err_id,
+                resource: "secret"
+            } if err_id == secret_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn should_clean_up_missing_secret_without_unset() {
+        use crate::requests::secret_ref::tests::create_secret_ref_req;
+
+        let tempdir = TempDir::new().unwrap();
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+
+        let db_file = tempdir.path().join("state.db");
+        let handle = db::Handle::open(&db_file).await.unwrap();
+        let mut store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
+        // Remove the referencing secret_ref first (ON DELETE RESTRICT)
+        store.delete_secret_ref(secret_ref.id.0).await.unwrap();
+
+        // No device expectations: clean_up on Missing secret must not unset Astarte property
+        let mut ctx = Context {
+            id: secret_id,
+            store: &mut store,
+            device: &mut device,
+            client: &client,
+            store_dir: tempdir.path(),
+        };
+
+        SecretResource::clean_up(&mut ctx).await.unwrap();
+
+        assert!(!store.is_secret_missing(secret_id).await.unwrap());
     }
 }

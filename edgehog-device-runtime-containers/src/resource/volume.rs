@@ -59,6 +59,12 @@ impl VolumeResource {
     where
         D: Client + Send + Sync + 'static,
     {
+        if Self::is_missing(&ctx).await? {
+            debug!("volume is missing in store, cleaning up");
+
+            return Self::delete_store(&mut ctx).await;
+        }
+
         let res = Self::fetch(&mut ctx).await.and_then(|opt| {
             opt.ok_or(ResourceError::Missing {
                 id: ctx.id,
@@ -112,12 +118,21 @@ where
         Ok(())
     }
 
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_volume_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_volume(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableVolume::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_volume(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 

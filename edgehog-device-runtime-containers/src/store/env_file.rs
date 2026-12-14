@@ -16,16 +16,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
+use diesel::dsl::exists;
 use diesel::{
-    ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into, update,
+    ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, RunQueryDsl, delete, insert_into,
+    select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::file_bind::EnvFile;
-use edgehog_store::models::containers::file_bind::{ContainerMissingEnvFile, EnvFileStatus};
-use edgehog_store::schema::containers::{container_env_files, env_files};
+use edgehog_store::models::containers::file_bind::{EnvFile, EnvFileStatus};
+use edgehog_store::schema::containers::env_files;
 use tracing::{error, instrument};
 use uuid::Uuid;
 
@@ -41,15 +41,15 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(env_files::table)
-                    .values(&value)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_env_files::table)
-                    .values(ContainerMissingEnvFile::find_by_env_file(&value.id))
-                    .execute(writer)?;
-
-                delete(ContainerMissingEnvFile::find_by_env_file(&value.id)).execute(writer)?;
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(env_files::table)
+                        .values(&value)
+                        .on_conflict(env_files::id)
+                        .do_update()
+                        .set(&value),
+                    env_files::status.eq(EnvFileStatus::Missing),
+                )
+                .execute(writer)?;
 
                 Ok(())
             })
@@ -58,12 +58,30 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the env file exists in the store with [`EnvFileStatus::Missing`].
+    #[instrument(skip_all, fields(%id))]
+    pub(crate) async fn is_env_file_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    EnvFile::find_id(&SqlUuid::new(id))
+                        .filter(env_files::status.eq(EnvFileStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     #[instrument(skip_all, fields(%id))]
     pub(crate) async fn find_env_file(&self, id: Uuid) -> Result<Option<EnvFile<'static>>> {
         let env_file = self
             .handle
             .for_read(move |reader| {
-                EnvFile::find_id(&SqlUuid::new(id))
+                EnvFile::query()
+                    .filter(env_files::id.eq(SqlUuid::new(id)))
+                    .filter(env_files::status.ne(EnvFileStatus::Missing))
                     .first::<EnvFile>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -82,9 +100,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(EnvFile::find_id(&SqlUuid::new(env_file_id)))
-                    .set(env_files::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    EnvFile::find_id(&SqlUuid::new(env_file_id))
+                        .filter(env_files::status.ne(EnvFileStatus::Missing)),
+                )
+                .set(env_files::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -152,8 +173,8 @@ impl TryFrom<CreateEnvFile> for EnvFile<'static> {
         Ok(EnvFile {
             id: SqlUuid(id.0),
             status: EnvFileStatus::default(),
-            target_id: target_id.into(),
-            target_type,
+            target_id: Some(target_id.into()),
+            target_type: Some(target_type),
         })
     }
 }
@@ -172,8 +193,8 @@ pub(crate) mod tests {
         EnvFile {
             id: env_file.id.0.into(),
             status: EnvFileStatus::Received,
-            target_id: env_file.target_id.into(),
-            target_type: env_file.target_type.parse().unwrap(),
+            target_id: Some(env_file.target_id.into()),
+            target_type: Some(env_file.target_type.parse().unwrap()),
         }
     }
 

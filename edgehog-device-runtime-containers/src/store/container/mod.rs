@@ -20,8 +20,8 @@ use std::collections::HashMap;
 
 use diesel::dsl::exists;
 use diesel::{
-    ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, QueryResult, RunQueryDsl,
-    SelectableHelper, SqliteConnection, delete, select, update,
+    BoolExpressionMethods, ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, QueryResult,
+    RunQueryDsl, SelectableHelper, SqliteConnection, delete, select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
@@ -32,13 +32,19 @@ use edgehog_store::models::containers::container::{
     ContainerPortBindData,
 };
 use edgehog_store::models::containers::container::{ContainerStatus, ContainerUlimit};
-use edgehog_store::models::containers::device_mapping::DeviceMapping;
-use edgehog_store::models::containers::device_request::DeviceRequest;
-use edgehog_store::models::containers::network_options::NetworkOptions;
+use edgehog_store::models::containers::device_mapping::{DeviceMapping, DeviceMappingStatus};
+use edgehog_store::models::containers::device_request::{DeviceRequest, DeviceRequestStatus};
+use edgehog_store::models::containers::network_options::{NetworkOptions, NetworkOptionsStatus};
 
-use edgehog_store::models::containers::file_bind::{EnvFile, FileBind};
-use edgehog_store::models::containers::secret::Secret;
-use edgehog_store::models::containers::secret_ref::SecretRef;
+use edgehog_store::models::containers::file_bind::{
+    EnvFile, EnvFileStatus, FileBind, FileBindStatus,
+};
+
+use edgehog_store::models::containers::image::ImageStatus;
+use edgehog_store::models::containers::network::NetworkStatus;
+use edgehog_store::models::containers::secret::{Secret, SecretStatus};
+use edgehog_store::models::containers::secret_ref::{SecretRef, SecretRefStatus};
+use edgehog_store::models::containers::volume::VolumeStatus;
 use edgehog_store::schema::containers::{
     container_add_capabilities, container_binds, container_blkio_device_read_bps,
     container_blkio_device_read_iops, container_blkio_device_write_bps,
@@ -47,13 +53,11 @@ use edgehog_store::schema::containers::{
     container_dns, container_dns_options, container_dns_search, container_drop_capabilities,
     container_entrypoints, container_env, container_env_files, container_exposed_ports,
     container_extra_hosts, container_file_binds, container_group_add, container_healthcheck_test,
-    container_labels, container_log_config, container_masked_paths,
-    container_missing_device_mappings, container_missing_device_requests,
-    container_missing_env_files, container_missing_file_binds, container_missing_networks,
-    container_missing_volumes, container_networks, container_port_bindings,
-    container_readonly_paths, container_securityopts, container_storage_options, container_sysctls,
-    container_tmpfs, container_ulimits, containers, device_requests, images, network_options,
-    secret_refs, secrets,
+    container_labels, container_log_config, container_masked_paths, container_networks,
+    container_port_bindings, container_readonly_paths, container_securityopts,
+    container_storage_options, container_sysctls, container_tmpfs, container_ulimits,
+    container_volumes, containers, device_mappings, device_requests, env_files, file_binds, images,
+    network_options, networks, secret_refs, secrets, volumes,
 };
 use tracing::{debug, instrument};
 use uuid::Uuid;
@@ -66,11 +70,43 @@ use crate::resource::secret_ref::SecretRefResource;
 use crate::store::device_request::load_stored_device_request;
 use crate::store::network_options::load_stored_network_options_vec_fields;
 
-use super::{Result, StateStore};
+use super::{Result, StateStore, StoreError};
 
 pub(crate) mod create;
 
 impl StateStore {
+    /// Returns `true` if the container exists in the store with [`ContainerStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_container_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Container::find_id(&SqlUuid::new(id))
+                        .filter(containers::status.eq(ContainerStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
+    /// Returns `true` if the container exists in the store and is not [`ContainerStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn check_container_exists(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Container::find_id(&SqlUuid::new(id))
+                        .filter(containers::status.ne(ContainerStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     /// Updates the status of a container
     #[instrument(skip(self))]
     pub(crate) async fn update_container_status(
@@ -80,9 +116,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Container::find_id(&SqlUuid::new(id)))
-                    .set(containers::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    Container::find_id(&SqlUuid::new(id))
+                        .filter(containers::status.ne(ContainerStatus::Missing)),
+                )
+                .set(containers::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -102,9 +141,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Container::find_id(&SqlUuid::new(id)))
-                    .set(containers::local_id.eq(local_id))
-                    .execute(writer)?;
+                let updated = update(
+                    Container::find_id(&SqlUuid::new(id))
+                        .filter(containers::status.ne(ContainerStatus::Missing)),
+                )
+                .set(containers::local_id.eq(local_id))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -197,6 +239,7 @@ impl StateStore {
             .for_read(move |reader| {
                 let id = SqlUuid::new(id);
                 let Some(container): Option<Container> = Container::find_id(&id)
+                    .filter(containers::status.ne(ContainerStatus::Missing))
                     .select(Container::as_select())
                     .first::<Container>(reader)
                     .optional()?
@@ -241,12 +284,34 @@ impl StateStore {
 
                     return Ok(None);
                 }
+                if has_missing_network_options(reader, &id)? {
+                    debug!("container is missing network options");
 
-                // Error if not found (foreign key constraint is broken).
-                let image = images::table
+                    return Ok(None);
+                }
+                if has_missing_secret_refs(reader, &id)? {
+                    debug!("container is missing secret refs");
+
+                    return Ok(None);
+                }
+
+                let Some(image) = images::table
                     .select(images::reference)
                     .filter(images::id.eq(image_id))
-                    .first::<String>(reader)?;
+                    .filter(images::status.ne(ImageStatus::Missing))
+                    .first::<Option<String>>(reader)
+                    .optional()?
+                else {
+                    debug!("container image is missing");
+
+                    return Ok(None);
+                };
+
+                let image = image.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing reference for image {image_id}"),
+                    })
+                })?;
 
                 let mut resource =
                     RuntimeContainer::try_from(container).map_err(HandleError::from_app)?;
@@ -313,7 +378,9 @@ impl StateStore {
                     .inner_join(container_device_mappings::table)
                     .filter(container_device_mappings::container_id.eq(&id))
                     .load::<DeviceMapping>(reader)?;
-                resource.add_device_mappings(device_mappings);
+                resource
+                    .add_device_mappings(device_mappings)
+                    .map_err(HandleError::from_app)?;
 
                 let device_requests = device_requests::table
                     .select(DeviceRequest::as_select())
@@ -533,9 +600,12 @@ fn has_missing_networks(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_networks::table.filter(
-        container_missing_networks::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_networks::table
+            .inner_join(networks::table)
+            .filter(container_networks::container_id.eq(container_id))
+            .filter(networks::status.eq(NetworkStatus::Missing)),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -544,9 +614,12 @@ fn has_missing_volumes(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_volumes::table.filter(
-        container_missing_volumes::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_volumes::table
+            .inner_join(volumes::table)
+            .filter(container_volumes::container_id.eq(container_id))
+            .filter(volumes::status.eq(VolumeStatus::Missing)),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -555,9 +628,12 @@ fn has_missing_device_mappings(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_device_mappings::table.filter(
-        container_missing_device_mappings::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_device_mappings::table
+            .inner_join(device_mappings::table)
+            .filter(container_device_mappings::container_id.eq(container_id))
+            .filter(device_mappings::status.eq(DeviceMappingStatus::Missing)),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -566,9 +642,12 @@ fn has_missing_device_requests(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_device_requests::table.filter(
-        container_missing_device_requests::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_device_requests::table
+            .inner_join(device_requests::table)
+            .filter(container_device_requests::container_id.eq(container_id))
+            .filter(device_requests::status.eq(DeviceRequestStatus::Missing)),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -577,9 +656,12 @@ fn has_missing_file_binds(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_file_binds::table.filter(
-        container_missing_file_binds::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_file_binds::table
+            .inner_join(file_binds::table)
+            .filter(container_file_binds::container_id.eq(container_id))
+            .filter(file_binds::status.eq(FileBindStatus::Missing)),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -588,9 +670,48 @@ fn has_missing_env_files(
     connection: &mut SqliteConnection,
     container_id: &SqlUuid,
 ) -> std::result::Result<bool, HandleError> {
-    select(exists(container_missing_env_files::table.filter(
-        container_missing_env_files::container_id.eq(container_id),
-    )))
+    select(exists(
+        container_env_files::table
+            .inner_join(env_files::table)
+            .filter(container_env_files::container_id.eq(container_id))
+            .filter(env_files::status.eq(EnvFileStatus::Missing)),
+    ))
+    .get_result::<bool>(connection)
+    .map_err(HandleError::from)
+}
+
+fn has_missing_network_options(
+    connection: &mut SqliteConnection,
+    container_id: &SqlUuid,
+) -> std::result::Result<bool, HandleError> {
+    select(exists(
+        network_options::table
+            .inner_join(networks::table)
+            .filter(network_options::container_id.eq(container_id))
+            .filter(
+                network_options::status
+                    .eq(NetworkOptionsStatus::Missing)
+                    .or(networks::status.eq(NetworkStatus::Missing)),
+            ),
+    ))
+    .get_result::<bool>(connection)
+    .map_err(HandleError::from)
+}
+
+fn has_missing_secret_refs(
+    connection: &mut SqliteConnection,
+    container_id: &SqlUuid,
+) -> std::result::Result<bool, HandleError> {
+    select(exists(
+        secret_refs::table
+            .inner_join(secrets::table)
+            .filter(secret_refs::container_id.eq(container_id))
+            .filter(
+                secret_refs::status
+                    .eq(SecretRefStatus::Missing)
+                    .or(secrets::status.eq(SecretStatus::Missing)),
+            ),
+    ))
     .get_result::<bool>(connection)
     .map_err(HandleError::from)
 }
@@ -761,5 +882,143 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(containers, vec![(SqlUuid::new(exp.id.0), None)]);
+    }
+
+    #[tokio::test]
+    async fn find_container_waits_for_missing_network_in_network_options() {
+        use crate::requests::network_options::tests::create_network_options_req;
+
+        let tmp = TempDir::with_prefix("find_container_net_opts").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let network_options =
+            create_network_options_req(deployment_id, container.id.0, network.id.0);
+
+        store.create_image(image).await.unwrap();
+        store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        store
+            .create_network_options(Box::new(network_options))
+            .await
+            .unwrap();
+
+        // Network referenced by network_options is still Missing
+        assert!(store.is_network_missing(network.id.0).await.unwrap());
+        assert!(
+            store
+                .find_container(container.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Once the network arrives, find_container returns Some
+        store.create_network(network).await.unwrap();
+        assert!(
+            store
+                .find_container(container.id.0)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn find_container_waits_for_missing_secret_in_secret_ref() {
+        use crate::requests::secret::tests::create_secret_req;
+        use crate::requests::secret_ref::tests::create_secret_ref_req;
+
+        let tmp = TempDir::with_prefix("find_container_secret_ref").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let secret = create_secret_req(deployment_id);
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
+
+        store.create_image(image).await.unwrap();
+        store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        store.create_secret_ref(secret_ref).await.unwrap();
+
+        // Secret referenced by secret_ref is still Missing
+        assert!(store.is_secret_missing(secret.id.0).await.unwrap());
+        assert!(
+            store
+                .find_container(container.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Once the secret arrives, find_container returns Some
+        store.create_secret(secret).await.unwrap();
+        assert!(
+            store
+                .find_container(container.id.0)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

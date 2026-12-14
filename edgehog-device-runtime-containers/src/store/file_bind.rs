@@ -18,16 +18,16 @@
 
 use std::borrow::Cow;
 
-use diesel::query_dsl::methods::{FilterDsl, SelectDsl};
+use diesel::dsl::exists;
 use diesel::{
-    ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into, update,
+    ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, RunQueryDsl, delete, insert_into,
+    select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::file_bind::FileBind;
-use edgehog_store::models::containers::file_bind::{ContainerMissingFileBind, FileBindStatus};
-use edgehog_store::schema::containers::{container_file_binds, file_binds};
+use edgehog_store::models::containers::file_bind::{FileBind, FileBindStatus};
+use edgehog_store::schema::containers::file_binds;
 use tracing::{error, instrument};
 use uuid::Uuid;
 
@@ -43,15 +43,15 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(file_binds::table)
-                    .values(&value)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_file_binds::table)
-                    .values(ContainerMissingFileBind::find_by_file_bind(&value.id))
-                    .execute(writer)?;
-
-                delete(ContainerMissingFileBind::find_by_file_bind(&value.id)).execute(writer)?;
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(file_binds::table)
+                        .values(&value)
+                        .on_conflict(file_binds::id)
+                        .do_update()
+                        .set(&value),
+                    file_binds::status.eq(FileBindStatus::Missing),
+                )
+                .execute(writer)?;
 
                 Ok(())
             })
@@ -60,12 +60,30 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the file bind exists in the store with [`FileBindStatus::Missing`].
+    #[instrument(skip_all, fields(%id))]
+    pub(crate) async fn is_file_bind_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    FileBind::find_id(&SqlUuid::new(id))
+                        .filter(file_binds::status.eq(FileBindStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     #[instrument(skip_all, fields(%id))]
     pub(crate) async fn find_file_bind(&self, id: Uuid) -> Result<Option<FileBind<'static>>> {
         let file_bind = self
             .handle
             .for_read(move |reader| {
-                FileBind::find_id(&SqlUuid::new(id))
+                FileBind::query()
+                    .filter(file_binds::id.eq(SqlUuid::new(id)))
+                    .filter(file_binds::status.ne(FileBindStatus::Missing))
                     .first::<FileBind>(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -84,9 +102,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(FileBind::find_id(&SqlUuid::new(file_bind_id)))
-                    .set(file_binds::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    FileBind::find_id(&SqlUuid::new(file_bind_id))
+                        .filter(file_binds::status.ne(FileBindStatus::Missing)),
+                )
+                .set(file_binds::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -158,10 +179,10 @@ impl TryFrom<CreateFileBind> for FileBind<'static> {
         Ok(FileBind {
             id: SqlUuid(id.0),
             status: FileBindStatus::default(),
-            target_id: target_id.into(),
-            target_type,
-            mountpoint: mountpoint.into(),
             options,
+            target_id: Some(target_id.into()),
+            target_type: Some(target_type),
+            mountpoint: Some(mountpoint.into()),
         })
     }
 }
@@ -180,10 +201,10 @@ pub(crate) mod tests {
         FileBind {
             id: file_bind.id.0.into(),
             status: FileBindStatus::Received,
-            target_id: file_bind.target_id.into(),
-            target_type: file_bind.target_type.parse().unwrap(),
-            mountpoint: file_bind.mountpoint.into(),
             options: file_bind.options.and_then(Option::<Cow<str>>::from),
+            target_id: Some(file_bind.target_id.into()),
+            target_type: Some(file_bind.target_type.parse().unwrap()),
+            mountpoint: Some(file_bind.mountpoint.into()),
         }
     }
 

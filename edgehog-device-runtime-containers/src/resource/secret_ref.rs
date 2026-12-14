@@ -125,6 +125,17 @@ impl SecretRefResource {
         ))
     }
 
+    fn secret_content(&self) -> Result<&[u8]> {
+        self.secret
+            .content
+            .as_deref()
+            .ok_or(ResourceError::Invalid {
+                id: self.secret_ref.id.0,
+                resource: RESOURCE_NAME,
+                ctx: "missing secret content",
+            })
+    }
+
     #[cfg(unix)]
     fn mode(&self) -> u32 {
         match self.secret_ref.mode {
@@ -176,9 +187,13 @@ impl SecretRefResource {
         #[cfg(not(unix))]
         let _ = metadata;
 
+        let Some(content) = self.secret.content.as_deref() else {
+            return false;
+        };
+
         tokio::fs::read(path)
             .await
-            .is_ok_and(|bytes| bytes.as_slice() == self.secret.content.as_ref())
+            .is_ok_and(|bytes| bytes.as_slice() == content)
     }
 
     async fn configure_ref_file(
@@ -235,8 +250,9 @@ impl SecretRefResource {
     async fn populate_and_configure_file(
         &self,
         mut file: File,
+        content: &[u8],
     ) -> std::result::Result<(), Error<SecretRefError>> {
-        file.write_all(self.secret.content.as_ref())
+        file.write_all(content)
             .await
             .wrap_err_msg(SecretRefError::Io, "to write")?;
 
@@ -256,6 +272,7 @@ impl SecretRefResource {
     async fn write_and_configure_file(
         &self,
         path: &Path,
+        content: &[u8],
     ) -> std::result::Result<(), Error<SecretRefError>> {
         let mut opt = tokio::fs::OpenOptions::new();
 
@@ -269,7 +286,7 @@ impl SecretRefResource {
             .await
             .wrap_err_msg(SecretRefError::Io, "open file")?;
 
-        if let Err(err) = self.populate_and_configure_file(file).await {
+        if let Err(err) = self.populate_and_configure_file(file, content).await {
             if let Err(rm_err) = tokio::fs::remove_file(path).await
                 && rm_err.kind() != io::ErrorKind::NotFound
             {
@@ -308,6 +325,20 @@ where
         Ok(())
     }
 
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_secret_ref_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store
+            .delete_secret_ref(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableSecretRef::new(&ctx.id).unset(ctx.device).await?;
 
@@ -318,9 +349,7 @@ where
             tracing::warn!(%err, ?path, "failed to delete secret ref file");
         }
 
-        ctx.store.delete_secret_ref(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 
@@ -337,14 +366,20 @@ where
         };
 
         let Some(secret) = ctx.store.find_secret(secret_ref.secret_id.0).await? else {
-            error!(secret_id = %secret_ref.secret_id.0, "secret not found in store");
+            debug!(secret_id = %secret_ref.secret_id.0, "associated secret is missing");
+
+            return Ok(None);
+        };
+
+        if secret.content.is_none() {
+            error!(secret_id = %secret_ref.secret_id.0, "associated secret content is missing");
 
             return Err(ResourceError::Invalid {
                 id: ctx.id,
                 resource: RESOURCE_NAME,
-                ctx: "associated secret not found in store",
+                ctx: "missing secret content",
             });
-        };
+        }
 
         let path = Self::file_path(ctx.store_dir, ctx.id);
 
@@ -445,7 +480,9 @@ where
             }
         }
 
-        self.write_and_configure_file(&path)
+        let content = self.secret_content()?;
+
+        self.write_and_configure_file(&path, content)
             .await
             .map_err(|error| {
                 error!(%error, "couldn't write the secret_ref");
@@ -476,6 +513,42 @@ where
                 resource: RESOURCE_NAME,
                 ctx: "couldn't delete secret ref file",
             });
+        }
+
+        Ok(())
+    }
+
+    async fn remove(mut ctx: Context<'_, D>) -> Result<()> {
+        match Self::fetch(&mut ctx).await {
+            Ok(Some((state, mut resource))) => match state {
+                State::Missing => {
+                    debug!(%state, "resource already missing");
+                }
+                State::Existing | State::Recreatable => {
+                    debug!(%state, "resource found, deleting it");
+
+                    let res = resource.delete(&mut ctx).await;
+                    Self::handle_error(&mut ctx, res).await?;
+                }
+            },
+            Ok(None) => {
+                if ctx.store.check_secret_ref_exists(ctx.id).await? {
+                    debug!("secret ref has missing secret, skipping file removal");
+
+                    return Ok(());
+                }
+
+                let id = ctx.id;
+                return Self::handle_error(
+                    &mut ctx,
+                    Err(ResourceError::Missing {
+                        id,
+                        resource: <Self as Create<D>>::RESOURCE_NAME,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => return Self::handle_error(&mut ctx, Err(error)).await,
         }
 
         Ok(())
@@ -1134,5 +1207,90 @@ mod tests {
         };
 
         SecretRefResource::down(ctx).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn should_publish_when_secret_missing() {
+        let tempdir = TempDir::new().unwrap();
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        let db_file = tempdir.path().join("state.db");
+        let handle = db::Handle::open(&db_file).await.unwrap();
+        let mut store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+        let secret_ref_id = secret_ref.id.0;
+        store.create_secret_ref(secret_ref).await.unwrap();
+
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref_id,
+            PropertyStatus::Received,
+        );
+
+        let mut ctx = Context {
+            id: secret_ref_id,
+            store: &mut store,
+            device: &mut device,
+            client: &client,
+            store_dir: tempdir.path(),
+        };
+
+        SecretRefResource::publish(&mut ctx).await.unwrap();
+
+        assert_eq!(
+            store
+                .find_secret_ref(secret_ref_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SecretRefStatus::Published
+        );
+    }
+
+    #[tokio::test]
+    async fn should_teardown_when_secret_missing() {
+        let tempdir = TempDir::new().unwrap();
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        let db_file = tempdir.path().join("state.db");
+        let handle = db::Handle::open(&db_file).await.unwrap();
+        let mut store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+        let secret_ref_id = secret_ref.id.0;
+        store.create_secret_ref(secret_ref).await.unwrap();
+
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref_id);
+
+        let ctx = Context {
+            id: secret_ref_id,
+            store: &mut store,
+            device: &mut device,
+            client: &client,
+            store_dir: tempdir.path(),
+        };
+
+        SecretRefResource::teardown(ctx).await.unwrap();
+
+        assert!(
+            store
+                .find_secret_ref(secret_ref_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

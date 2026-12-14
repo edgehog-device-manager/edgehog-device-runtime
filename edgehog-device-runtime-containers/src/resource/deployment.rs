@@ -80,12 +80,21 @@ where
         Ok(())
     }
 
+    async fn is_missing(_ctx: &Context<'_, D>) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store
+            .delete_deployment(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableDeployment::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_deployment(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 

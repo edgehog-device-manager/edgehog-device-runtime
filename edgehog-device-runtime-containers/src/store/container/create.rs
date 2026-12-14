@@ -20,7 +20,9 @@ use std::borrow::Cow;
 use std::slice;
 use std::str::FromStr;
 
-use diesel::{RunQueryDsl, delete, insert_or_ignore_into};
+use diesel::{
+    ExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl, insert_into, insert_or_ignore_into,
+};
 
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
@@ -33,19 +35,15 @@ use edgehog_store::models::containers::container::{
     ContainerDnsOption, ContainerDnsSearch, ContainerDropCapability, ContainerEntrypoint,
     ContainerEnv, ContainerExposedPort, ContainerExtraHost, ContainerGroupAdd,
     ContainerHealthcheckTest, ContainerLabel, ContainerLogConfig, ContainerMaskedPath,
-    ContainerMissingDeviceMapping, ContainerMissingDeviceRequest, ContainerMissingImage,
-    ContainerMissingNetwork, ContainerMissingVolume, ContainerNetwork, ContainerPortBind,
-    ContainerReadonlyPath, ContainerRestartPolicy, ContainerSecurityopt, ContainerStatus,
-    ContainerStorageOptions, ContainerSysctl, ContainerTmpfs, ContainerUlimit, ContainerVolume,
-    HostPort,
+    ContainerNetwork, ContainerPortBind, ContainerReadonlyPath, ContainerRestartPolicy,
+    ContainerSecurityopt, ContainerStatus, ContainerStorageOptions, ContainerSysctl,
+    ContainerTmpfs, ContainerUlimit, ContainerVolume, HostPort,
 };
-use edgehog_store::models::containers::deployment::DeploymentMissingContainer;
 use edgehog_store::models::containers::device_mapping::DeviceMapping;
 use edgehog_store::models::containers::device_request::DeviceRequest;
 
 use edgehog_store::models::containers::file_bind::{
-    ContainerEnvFile, ContainerFileBind, ContainerMissingEnvFile, ContainerMissingFileBind,
-    EnvFile, FileBind,
+    ContainerEnvFile, ContainerFileBind, EnvFile, FileBind,
 };
 use edgehog_store::models::containers::image::Image;
 use edgehog_store::models::containers::network::Network;
@@ -58,13 +56,11 @@ use edgehog_store::schema::containers::{
     container_dns, container_dns_options, container_dns_search, container_drop_capabilities,
     container_entrypoints, container_env, container_env_files, container_exposed_ports,
     container_extra_hosts, container_file_binds, container_group_add, container_healthcheck_test,
-    container_labels, container_log_config, container_masked_paths,
-    container_missing_device_mappings, container_missing_device_requests,
-    container_missing_env_files, container_missing_file_binds, container_missing_images,
-    container_missing_networks, container_missing_volumes, container_networks,
+    container_labels, container_log_config, container_masked_paths, container_networks,
     container_port_bindings, container_readonly_paths, container_securityopts,
     container_storage_options, container_sysctls, container_tmpfs, container_ulimits,
-    container_volumes, containers, deployment_containers,
+    container_volumes, containers, device_mappings, device_requests, env_files, file_binds, images,
+    networks, volumes,
 };
 use tracing::{debug, instrument, warn};
 
@@ -177,35 +173,33 @@ impl StateStore {
                 let container_id = SqlUuid::new(id);
                 let image_id = SqlUuid::new(image_id);
 
-                let mut container = Container::try_from(create_container.as_ref())
+                let container = Container::try_from(create_container.as_ref())
                     .map_err(|err| HandleError::Application(err.into()))?;
 
-                if Container::exists(&container_id).get_result(writer)? {
+                let existing_status: Option<ContainerStatus> = Container::find_id(&container_id)
+                    .select(containers::status)
+                    .first(writer)
+                    .optional()?;
+
+                if existing_status.is_some_and(|status| status != ContainerStatus::Missing) {
                     debug!("container already exists");
 
                     return Ok(());
                 }
 
-                let image_exists: bool = Image::exists(&image_id).get_result(writer)?;
-
-                if !image_exists {
-                    debug!("image is missing, storing image_id into container_missing_images");
-
-                    container.image_id.take();
-                }
-
-                insert_or_ignore_into(containers::table)
-                    .values(&container)
+                insert_or_ignore_into(images::table)
+                    .values(Image::missing(image_id))
                     .execute(writer)?;
 
-                if !image_exists {
-                    insert_or_ignore_into(container_missing_images::table)
-                        .values(ContainerMissingImage {
-                            container_id,
-                            image_id,
-                        })
-                        .execute(writer)?;
-                }
+                diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(containers::table)
+                        .values(&container)
+                        .on_conflict(containers::id)
+                        .do_update()
+                        .set(&container),
+                    containers::status.eq(ContainerStatus::Missing),
+                )
+                .execute(writer)?;
 
                 for value in map_opt_vec(env) {
                     insert_or_ignore_into(container_env::table)
@@ -522,135 +516,82 @@ impl StateStore {
                 }
 
                 for network_id in map_uuids_vec_to_sql(network_ids) {
-                    let network_exists: bool = Network::exists(&network_id).get_result(writer)?;
+                    insert_or_ignore_into(networks::table)
+                        .values(Network::missing(network_id))
+                        .execute(writer)?;
 
-                    if !network_exists {
-                        insert_or_ignore_into(container_missing_networks::table)
-                            .values(ContainerMissingNetwork {
-                                container_id,
-                                network_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_networks::table)
-                            .values(ContainerNetwork {
-                                container_id,
-                                network_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_networks::table)
+                        .values(ContainerNetwork {
+                            container_id,
+                            network_id,
+                        })
+                        .execute(writer)?;
                 }
 
                 for volume_id in map_uuids_vec_to_sql(volume_ids) {
-                    let volume_exists: bool = Volume::exists(&volume_id).get_result(writer)?;
+                    insert_or_ignore_into(volumes::table)
+                        .values(Volume::missing(volume_id))
+                        .execute(writer)?;
 
-                    if !volume_exists {
-                        insert_or_ignore_into(container_missing_volumes::table)
-                            .values(ContainerMissingVolume {
-                                container_id,
-                                volume_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_volumes::table)
-                            .values(ContainerVolume {
-                                container_id,
-                                volume_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_volumes::table)
+                        .values(ContainerVolume {
+                            container_id,
+                            volume_id,
+                        })
+                        .execute(writer)?;
                 }
 
                 for device_mapping_id in map_uuids_vec_to_sql(device_mapping_ids) {
-                    let device_mapping_exists: bool =
-                        DeviceMapping::exists(&device_mapping_id).get_result(writer)?;
+                    insert_or_ignore_into(device_mappings::table)
+                        .values(DeviceMapping::missing(device_mapping_id))
+                        .execute(writer)?;
 
-                    if !device_mapping_exists {
-                        insert_or_ignore_into(container_missing_device_mappings::table)
-                            .values(ContainerMissingDeviceMapping {
-                                container_id,
-                                device_mapping_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_device_mappings::table)
-                            .values(ContainerDeviceMapping {
-                                container_id,
-                                device_mapping_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_device_mappings::table)
+                        .values(ContainerDeviceMapping {
+                            container_id,
+                            device_mapping_id,
+                        })
+                        .execute(writer)?;
                 }
 
                 for device_request_id in map_uuids_vec_to_sql(device_request_ids) {
-                    let device_request_exists: bool =
-                        DeviceRequest::exists(&device_request_id).get_result(writer)?;
+                    insert_or_ignore_into(device_requests::table)
+                        .values(DeviceRequest::missing(device_request_id))
+                        .execute(writer)?;
 
-                    if !device_request_exists {
-                        insert_or_ignore_into(container_missing_device_requests::table)
-                            .values(ContainerMissingDeviceRequest {
-                                container_id,
-                                device_request_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_device_requests::table)
-                            .values(ContainerDeviceRequest {
-                                container_id,
-                                device_request_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_device_requests::table)
+                        .values(ContainerDeviceRequest {
+                            container_id,
+                            device_request_id,
+                        })
+                        .execute(writer)?;
                 }
 
                 for file_bind_id in map_uuids_vec_to_sql(file_bind_ids) {
-                    let file_bind_exists: bool =
-                        FileBind::exists(&file_bind_id).get_result(writer)?;
+                    insert_or_ignore_into(file_binds::table)
+                        .values(FileBind::missing(file_bind_id))
+                        .execute(writer)?;
 
-                    if !file_bind_exists {
-                        insert_or_ignore_into(container_missing_file_binds::table)
-                            .values(ContainerMissingFileBind {
-                                container_id,
-                                file_bind_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_file_binds::table)
-                            .values(ContainerFileBind {
-                                container_id,
-                                file_bind_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_file_binds::table)
+                        .values(ContainerFileBind {
+                            container_id,
+                            file_bind_id,
+                        })
+                        .execute(writer)?;
                 }
 
                 for env_file_id in map_uuids_vec_to_sql(env_file_ids) {
-                    let env_file_exists: bool = EnvFile::exists(&env_file_id).get_result(writer)?;
+                    insert_or_ignore_into(env_files::table)
+                        .values(EnvFile::missing(env_file_id))
+                        .execute(writer)?;
 
-                    if !env_file_exists {
-                        insert_or_ignore_into(container_missing_env_files::table)
-                            .values(ContainerMissingEnvFile {
-                                container_id,
-                                env_file_id,
-                            })
-                            .execute(writer)?;
-                    } else {
-                        insert_or_ignore_into(container_env_files::table)
-                            .values(ContainerEnvFile {
-                                container_id,
-                                env_file_id,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(container_env_files::table)
+                        .values(ContainerEnvFile {
+                            container_id,
+                            env_file_id,
+                        })
+                        .execute(writer)?;
                 }
-
-                // Update deployment missing container
-                insert_or_ignore_into(deployment_containers::table)
-                    .values(DeploymentMissingContainer::find_by_container(&container_id))
-                    .execute(writer)?;
-
-                delete(DeploymentMissingContainer::find_by_container(&container_id))
-                    .execute(writer)?;
 
                 Ok(())
             })

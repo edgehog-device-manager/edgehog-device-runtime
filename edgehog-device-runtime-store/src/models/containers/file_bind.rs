@@ -25,38 +25,53 @@ use std::str::FromStr;
 use diesel::associations::Associations;
 use diesel::backend::Backend;
 use diesel::deserialize::{FromSql, FromSqlRow};
-use diesel::dsl::{Eq, Filter, exists};
+use diesel::dsl::exists;
 use diesel::expression::AsExpression;
-use diesel::prelude::Insertable;
+use diesel::prelude::{AsChangeset, Insertable};
 use diesel::serialize::{IsNull, ToSql};
 use diesel::sql_types::{Integer, SmallInt};
 use diesel::sqlite::Sqlite;
-use diesel::{ExpressionMethods, HasQuery, QueryDsl, select};
+use diesel::{HasQuery, select};
 
 use crate::conversions::SqlUuid;
 use crate::models::containers::container::Container;
 use crate::models::{ExistsFilterById, QueryModel};
-use crate::schema::containers::{container_missing_env_files, container_missing_file_binds};
 
 /// Container File Binds.
 ///
 /// A bind the device must add to the container, for files sent through the file transfer.
-#[derive(Debug, Clone, Insertable, HasQuery, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::file_binds)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct FileBind<'a> {
     /// File bind Id
     pub id: SqlUuid,
     /// Status of the file bind
     pub status: FileBindStatus,
-    /// Source file target id.
-    pub target_id: Cow<'a, str>,
-    /// Source file target type.
-    pub target_type: TargetType,
-    /// File bind mount point in the container
-    pub mountpoint: Cow<'a, str>,
     /// Source file target type.
     pub options: Option<Cow<'a, str>>,
+    /// Source file target id.
+    pub target_id: Option<Cow<'a, str>>,
+    /// Source file target type.
+    pub target_type: Option<TargetType>,
+    /// File bind mount point in the container
+    pub mountpoint: Option<Cow<'a, str>>,
+}
+
+impl FileBind<'static> {
+    /// Creates a missing [`FileBind`] placeholder with only its id and [`FileBindStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: FileBindStatus::Missing,
+            options: None,
+            target_id: None,
+            target_type: None,
+            mountpoint: None,
+        }
+    }
 }
 
 impl<'f> QueryModel for FileBind<'f> {
@@ -84,52 +99,35 @@ pub struct ContainerFileBind {
     pub file_bind_id: SqlUuid,
 }
 
-/// Missing file bind for a container
-#[derive(Debug, Clone, Copy, Insertable, HasQuery, Associations, PartialEq, Eq)]
-#[diesel(table_name = crate::schema::containers::container_missing_file_binds)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingFileBind {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`FileBind`] id
-    pub file_bind_id: SqlUuid,
-}
-
-type ContainerMissingFileBindByFileBind<'a> =
-    Eq<container_missing_file_binds::file_bind_id, &'a SqlUuid>;
-type ContainerMissingFileBindFilterByFileBind<'a> =
-    Filter<container_missing_file_binds::table, ContainerMissingFileBindByFileBind<'a>>;
-
-impl ContainerMissingFileBind {
-    /// Returns the filter container_missing_file_binds table by id.
-    pub fn by_file_bind(file_bind_id: &SqlUuid) -> ContainerMissingFileBindByFileBind<'_> {
-        container_missing_file_binds::file_bind_id.eq(file_bind_id)
-    }
-
-    /// Returns the filtered container_missing_file_binds table by id.
-    pub fn find_by_file_bind(
-        file_bind_id: &SqlUuid,
-    ) -> ContainerMissingFileBindFilterByFileBind<'_> {
-        container_missing_file_binds::table.filter(Self::by_file_bind(file_bind_id))
-    }
-}
-
 /// Container File Binds.
 ///
 /// A bind the device must add to the container, for files sent through the file transfer.
-#[derive(Debug, Clone, Insertable, HasQuery, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::env_files)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct EnvFile<'a> {
     /// File bind Id
     pub id: SqlUuid,
     /// Status of the env file
     pub status: EnvFileStatus,
     /// Source file target id.
-    pub target_id: Cow<'a, str>,
+    pub target_id: Option<Cow<'a, str>>,
     /// Source file target type.
-    pub target_type: TargetType,
+    pub target_type: Option<TargetType>,
+}
+
+impl EnvFile<'static> {
+    /// Creates a missing [`EnvFile`] placeholder with only its id and [`EnvFileStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: EnvFileStatus::Missing,
+            target_id: None,
+            target_type: None,
+        }
+    }
 }
 
 impl<'f> QueryModel for EnvFile<'f> {
@@ -157,35 +155,6 @@ pub struct ContainerEnvFile {
     pub env_file_id: SqlUuid,
 }
 
-/// Missing image for a container
-#[derive(Debug, Clone, Copy, Insertable, HasQuery, Associations, PartialEq, Eq)]
-#[diesel(table_name = crate::schema::containers::container_missing_env_files)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingEnvFile {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`EnvFile`] id
-    pub env_file_id: SqlUuid,
-}
-
-type ContainerMissingEnvFileByEnvFile<'a> =
-    Eq<container_missing_env_files::env_file_id, &'a SqlUuid>;
-type ContainerMissingEnvFileFilterByEnvFile<'a> =
-    Filter<container_missing_env_files::table, ContainerMissingEnvFileByEnvFile<'a>>;
-
-impl ContainerMissingEnvFile {
-    /// Returns the filter container_missing_env_files table by id.
-    pub fn by_env_file(env_file_id: &SqlUuid) -> ContainerMissingEnvFileByEnvFile<'_> {
-        container_missing_env_files::env_file_id.eq(env_file_id)
-    }
-
-    /// Returns the filtered container_missing_env_files table by id.
-    pub fn find_by_env_file(env_file_id: &SqlUuid) -> ContainerMissingEnvFileFilterByEnvFile<'_> {
-        container_missing_env_files::table.filter(Self::by_env_file(env_file_id))
-    }
-}
-
 /// Status of the env file.
 pub type EnvFileStatus = FileBindStatus;
 
@@ -201,6 +170,8 @@ pub enum FileBindStatus {
     Received = 0,
     /// Acknowledged the file bind.
     Published = 1,
+    /// Referenced by a container, but the file bind/env file request has not been received yet.
+    Missing = 2,
 }
 
 impl Display for FileBindStatus {
@@ -208,6 +179,7 @@ impl Display for FileBindStatus {
         match self {
             FileBindStatus::Received => write!(f, "Received"),
             FileBindStatus::Published => write!(f, "Published"),
+            FileBindStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -225,6 +197,7 @@ impl TryFrom<i32> for FileBindStatus {
         match value {
             0 => Ok(FileBindStatus::Received),
             1 => Ok(FileBindStatus::Published),
+            2 => Ok(FileBindStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -353,7 +326,11 @@ mod tests {
 
     #[test]
     fn should_convert_status() {
-        let variants = [FileBindStatus::Received, FileBindStatus::Published];
+        let variants = [
+            FileBindStatus::Received,
+            FileBindStatus::Published,
+            FileBindStatus::Missing,
+        ];
 
         for exp in variants {
             let val = i32::from(exp);

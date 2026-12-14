@@ -51,6 +51,7 @@ use tracing::{debug, info, instrument, trace, warn};
 use uuid::Uuid;
 
 use crate::client::*;
+use crate::store::StoreError;
 use crate::store::device_request::StoredDeviceRequest;
 use crate::store::network_options::create_endpoint_settings;
 use edgehog_store::models::containers::network_options::StoredNetworkOptions;
@@ -468,16 +469,37 @@ impl Container {
             .extend(tmpfs);
     }
 
-    pub(crate) fn add_device_mappings(&mut self, device_mappings: Vec<StoreDeviceMapping>) {
+    pub(crate) fn add_device_mappings(
+        &mut self,
+        device_mappings: Vec<StoreDeviceMapping>,
+    ) -> Result<(), StoreError> {
         if device_mappings.is_empty() {
-            return;
+            return Ok(());
         }
 
-        let iter = device_mappings.into_iter().map(|mapping| DeviceMapping {
-            path_on_host: Some(mapping.path_on_host),
-            path_in_container: Some(mapping.path_in_container),
-            cgroup_permissions: mapping.cgroup_permissions,
-        });
+        let iter = device_mappings
+            .into_iter()
+            .map(|mapping| {
+                let path_on_host = mapping.path_on_host.ok_or_else(|| StoreError::Conversion {
+                    ctx: format!("missing path_on_host for device mapping {}", mapping.id),
+                })?;
+                let path_in_container =
+                    mapping
+                        .path_in_container
+                        .ok_or_else(|| StoreError::Conversion {
+                            ctx: format!(
+                                "missing path_in_container for device mapping {}",
+                                mapping.id
+                            ),
+                        })?;
+
+                Ok(DeviceMapping {
+                    path_on_host: Some(path_on_host),
+                    path_in_container: Some(path_in_container),
+                    cgroup_permissions: mapping.cgroup_permissions,
+                })
+            })
+            .collect::<Result<Vec<DeviceMapping>, StoreError>>()?;
 
         self.req
             .host_config
@@ -485,6 +507,8 @@ impl Container {
             .devices
             .get_or_insert_default()
             .extend(iter);
+
+        Ok(())
     }
 
     pub(crate) fn add_device_request(&mut self, req: StoredDeviceRequest) {
