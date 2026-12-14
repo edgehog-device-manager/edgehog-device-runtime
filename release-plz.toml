@@ -29,6 +29,8 @@ git_release_body = """
 """
 changelog_path = "./CHANGELOG.md"
 repo_url = "https://github.com/edgehog-device-manager/edgehog-device-runtime"
+# Edgehog is a binary
+semver_check = false
 
 [[package]]
 name = "edgehog-device-runtime"
