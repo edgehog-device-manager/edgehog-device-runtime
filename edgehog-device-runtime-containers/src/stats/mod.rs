@@ -21,8 +21,8 @@
 use std::sync::Arc;
 
 use astarte_device_sdk::Client;
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::chrono::{DateTime, Utc};
 use bollard::models::ContainerStatsResponse;
 use edgehog_store::models::containers::container::ContainerStatus;
 use edgehog_store::models::containers::volume::VolumeStatus;
@@ -91,7 +91,7 @@ impl StatsMonitor {
     async fn read_stats(
         &self,
         container: &ContainerId,
-    ) -> Option<(ContainerStatsResponse, DateTime<Utc>)> {
+    ) -> Option<(ContainerStatsResponse, Timestamp)> {
         let stats = match container.stats(&self.handle.client).await {
             Ok(Some(stats)) => stats,
             Ok(None) => {
@@ -106,11 +106,14 @@ impl StatsMonitor {
             }
         };
 
-        let timestamp = stats.read.unwrap_or_else(|| {
-            debug!("missing read timestamp, generating one");
+        let timestamp = stats
+            .read
+            .and_then(bollard_date_to_timestamp)
+            .unwrap_or_else(|| {
+                debug!("missing read timestamp, generating one");
 
-            Utc::now()
-        });
+                Timestamp::now()
+            });
 
         Some((stats, timestamp))
     }
@@ -307,7 +310,7 @@ impl StatsMonitor {
             match volume.inspect(&self.handle.client).await {
                 Ok(Some(info)) => {
                     VolumeUsage::from(info)
-                        .send(&volume.name, device, &Utc::now())
+                        .send(&volume.name, device, &Timestamp::now())
                         .await;
                 }
                 Ok(None) => {}
@@ -329,7 +332,7 @@ trait Metric: TryInto<AstarteObject> {
     // Like "container network"
     const METRIC_NAME: &'static str;
 
-    async fn send<D>(self, id: &Uuid, device: &mut D, timestamp: &DateTime<Utc>)
+    async fn send<D>(self, id: &Uuid, device: &mut D, timestamp: &Timestamp)
     where
         D: Client + Send,
         Self::Error: std::error::Error + Send + Sync + 'static,
@@ -357,6 +360,17 @@ trait IntoAstarteExt {
     type Out;
 
     fn into_astarte(self) -> Self::Out;
+}
+
+/// Converts a `bollard::models::BollardDate` (`chrono::DateTime<chrono::Utc>`) to an Astarte `Timestamp`.
+pub(super) fn bollard_date_to_timestamp(dt: bollard::models::BollardDate) -> Option<Timestamp> {
+    let secs = dt.timestamp();
+    // Clamp leap-second nanoseconds (chrono uses 1_000_000_000..=1_999_999_999)
+    // to jiff::Timestamp's valid range (0..=999_999_999).
+    let nanos = i32::try_from(dt.timestamp_subsec_nanos().min(999_999_999)).ok()?;
+    Timestamp::new(secs, nanos)
+        .inspect_err(|error| debug!(%error, secs, nanos, "couldn't convert bollard timestamp"))
+        .ok()
 }
 
 impl IntoAstarteExt for Option<u32> {

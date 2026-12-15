@@ -99,9 +99,6 @@ impl From<DeploymentStatus> for AstarteData {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use mockall::predicate;
     use uuid::Uuid;
@@ -111,7 +108,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn expect_available_deployment_send(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
         status: DeploymentStatus,
@@ -120,7 +117,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_available_deployment_unset(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
     ) {
@@ -133,7 +130,7 @@ pub(crate) mod tests {
 
         let deployment = AvailableDeployment { id: &id };
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -159,7 +156,7 @@ pub(crate) mod tests {
 
         let deployment = AvailableDeployment { id: &id };
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client

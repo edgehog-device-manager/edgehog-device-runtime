@@ -49,7 +49,7 @@ use crate::messages::{
 #[derive(Debug)]
 pub(crate) struct WebSocketBuilder {
     request: Request<()>,
-    tls: ClientConfig,
+    tls: Arc<ClientConfig>,
     rx_con: Receiver<ProtoWebSocketMessage>,
 }
 
@@ -57,8 +57,13 @@ impl WebSocketBuilder {
     /// Check the HTTP upgrade request and build the channel used to send WebSocket messages to device services (e.g., TTYD).
     pub(crate) fn with_handle(
         http_req: ProtoHttpRequest,
+        default_tls: Arc<ClientConfig>,
     ) -> Result<(Self, WriteHandle), ConnectionError> {
-        let tls = http_req.tls()?;
+        let tls = if http_req.insecure_tls_config {
+            Arc::new(http_req.tls(&default_tls)?)
+        } else {
+            default_tls
+        };
         let request = http_req.ws_upgrade()?;
 
         trace!("HTTP request upgraded");
@@ -91,7 +96,7 @@ impl TransportBuilder for WebSocketBuilder {
             self.request,
             None,
             true,
-            Some(tokio_tungstenite::Connector::Rustls(Arc::new(self.tls))),
+            Some(tokio_tungstenite::Connector::Rustls(self.tls)),
         )
         .await
         .map_err(Box::new)?;
@@ -214,13 +219,14 @@ enum WsEither {
 
 impl Connection<WebSocketBuilder> {
     /// Initialize a new WebSocket connection.
-    #[instrument(skip(tx_ws, http_req))]
+    #[instrument(skip(tx_ws, http_req, tls))]
     pub(crate) fn with_ws(
         id: Id,
         tx_ws: Sender<ProtoMessage>,
         http_req: ProtoHttpRequest,
+        tls: Arc<ClientConfig>,
     ) -> Result<ConnectionHandle, ConnectionError> {
-        let (ws_builder, write_handle) = WebSocketBuilder::with_handle(http_req)?;
+        let (ws_builder, write_handle) = WebSocketBuilder::with_handle(http_req, tls)?;
         let con = Self::new(id, tx_ws, ws_builder);
         Ok(con.spawn(write_handle))
     }

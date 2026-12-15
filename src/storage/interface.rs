@@ -217,7 +217,7 @@ impl FileStorageResponse {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::{DeviceEvent, chrono::Utc};
+    use astarte_device_sdk::{DeviceEvent, Timestamp};
     use rstest::{Context, fixture, rstest};
     use uuid::Uuid;
 
@@ -247,7 +247,7 @@ mod tests {
             path: "/request".to_string(),
             data: astarte_device_sdk::Value::Object {
                 data: delete_event,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -283,7 +283,7 @@ mod tests {
             path: "/request".to_string(),
             data: astarte_device_sdk::Value::Object {
                 data: AstarteObject::from_iter(items),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

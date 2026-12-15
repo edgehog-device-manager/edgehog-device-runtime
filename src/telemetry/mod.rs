@@ -471,9 +471,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use event::TelemetryPeriod;
     use mockall::{Sequence, predicate};
@@ -483,12 +480,7 @@ pub(crate) mod tests {
 
     const TELEMETRY_PATH: &str = "telemetry.json";
 
-    async fn mock_telemetry(
-        client: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
-    ) -> (
-        Telemetry<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        TempDir,
-    ) {
+    async fn mock_telemetry(client: MockDeviceClient) -> (Telemetry<MockDeviceClient>, TempDir) {
         let (dir, tmp) = mock_store_dirs().await;
 
         (
@@ -515,7 +507,7 @@ pub(crate) mod tests {
 
         let (dir, _tmp) = mock_store_dirs().await;
 
-        let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let client = MockDeviceClient::new();
 
         let tel = Telemetry::from_config(client, &configs, &dir).await;
 
@@ -536,7 +528,7 @@ pub(crate) mod tests {
 
         let (dir, _tmp) = mock_store_dirs().await;
 
-        let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let client = MockDeviceClient::new();
 
         let mut tel = Telemetry::from_config(client, &configs, &dir).await;
 
@@ -584,7 +576,7 @@ pub(crate) mod tests {
         }];
 
         let (dir, _tmp) = mock_store_dirs().await;
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -628,7 +620,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn send_initial_telemetry_success() {
         let client = {
-            let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+            let mut client = MockDeviceClient::new();
             let mut seq = Sequence::new();
 
             client

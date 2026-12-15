@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use astarte_device_sdk::IntoAstarteObject;
-use astarte_device_sdk::chrono::Utc;
+use astarte_device_sdk::Timestamp;
 use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, RefreshKind, System};
 use tracing::error;
 
@@ -115,7 +115,8 @@ impl TelemetryTask for SystemStatusTelemetry {
             return;
         };
 
-        send_object_with_timestamp(client, INTERFACE, "/systemStatus", status, Utc::now()).await;
+        send_object_with_timestamp(client, INTERFACE, "/systemStatus", status, Timestamp::now())
+            .await;
     }
 }
 

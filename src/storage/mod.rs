@@ -678,10 +678,7 @@ mod tests {
         storage::{interface::ActionType, request::Delete},
         tests::with_insta,
     };
-    use astarte_device_sdk::{
-        AstarteData, aggregate::AstarteObject, pairing::api::PairingApi, store::SqliteStore,
-        transport::mqtt::Mqtt,
-    };
+    use astarte_device_sdk::{AstarteData, aggregate::AstarteObject};
     use astarte_device_sdk_mock::MockDeviceClient;
     use edgehog_store::db::Handle;
     use mockall::predicate;
@@ -734,7 +731,7 @@ mod tests {
     #[tokio::test]
     async fn test_delete_job() {
         let dir = TempDir::with_prefix("delete_job").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let file_id = Uuid::new_v4();
@@ -803,7 +800,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
 
         let dir = TempDir::with_prefix("move_job").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = mockall::Sequence::new();
 
         let request_id = Uuid::new_v4();
@@ -961,7 +958,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
 
         let dir = TempDir::with_prefix("move_tar_job").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();
@@ -1107,7 +1104,7 @@ mod tests {
     #[tokio::test]
     async fn test_move_job_mismatched_types(#[case] file_to_dir: bool) {
         let dir = TempDir::with_prefix("move_mismatch").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();
@@ -1226,7 +1223,7 @@ mod tests {
     #[tokio::test]
     async fn test_move_job_missing_destination() {
         let dir = TempDir::with_prefix("move_missing_dst").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();
@@ -1317,7 +1314,7 @@ mod tests {
     #[tokio::test]
     async fn test_move_job_restart_recovery(#[case] src_dir_exists: bool) {
         let dir = TempDir::with_prefix("move_recovery").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();
@@ -1404,7 +1401,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
 
         let dir = TempDir::with_prefix("move_dir_partial_recovery").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();
@@ -1554,7 +1551,7 @@ mod tests {
     #[tokio::test]
     async fn test_move_job_missing_source() {
         let dir = TempDir::with_prefix("move_missing_source").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let src_id = Uuid::new_v4();

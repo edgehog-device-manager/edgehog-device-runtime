@@ -18,12 +18,12 @@
 
 use astarte_device_sdk::DeviceClient;
 use astarte_device_sdk::builder::DeviceBuilder;
-use astarte_device_sdk::pairing::api::PairingApi;
 use astarte_device_sdk::prelude::*;
 use astarte_device_sdk::store::SqliteStore;
-use astarte_device_sdk::transport::mqtt::{Credential, Mqtt, MqttArgs, MqttConfig};
+use astarte_device_sdk::transport::mqtt::{Credential, Mqtt, MqttArgs};
 use edgehog_config::sdk::DeviceSdkConfig;
 use eyre::{Context, OptionExt};
+use rustls::ClientConfig;
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use url::Url;
@@ -47,23 +47,30 @@ impl DeviceSdkOptions {
         tasks: &mut JoinSet<eyre::Result<()>>,
         store: SqliteStore,
         options: &DeviceRuntimeOptions,
-    ) -> eyre::Result<DeviceClient<Mqtt<SqliteStore, PairingApi>>> {
-        let mut mqtt_cfg = MqttConfig::new(MqttArgs {
+        tls: ClientConfig,
+    ) -> eyre::Result<DeviceClient<Mqtt, SqliteStore>> {
+        let mqtt_cfg = Mqtt::new(MqttArgs {
             realm: self.realm.clone(),
             device_id: self.device_id.clone(),
             credential: self.credentials.clone(),
             pairing_url: self.pairing_url.clone(),
         });
 
-        if self.ignore_ssl {
-            mqtt_cfg = mqtt_cfg.ignore_ssl_errors();
-        }
-
-        let (client, connection) = add_interfaces(DeviceBuilder::new(), options)
+        let builder = add_interfaces(DeviceBuilder::new(), options)
             .wrap_err("couldn't add interfaces")?
             .writable_dir(options.store_directory.store_dir())
             .store(store)
-            .connection(mqtt_cfg)
+            .connection(mqtt_cfg);
+
+        let builder = if self.ignore_ssl {
+            builder
+                .insecure_tls()
+                .wrap_err("couldn't configure insecure TLS")?
+        } else {
+            builder.client_tls(tls)
+        };
+
+        let (client, connection) = builder
             .build()
             .await
             .wrap_err("couldn't build device connection")?;

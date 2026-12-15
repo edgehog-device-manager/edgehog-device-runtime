@@ -344,9 +344,9 @@ impl From<OptString> for AstarteData {
 mod tests {
     use super::*;
 
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::Value;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
     use pretty_assertions::assert_eq;
 
     use crate::requests::ContainerRequest;
@@ -529,7 +529,7 @@ mod tests {
             path: format!("/{id}/command"),
             data: Value::Individual {
                 data: "Start".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -559,7 +559,7 @@ mod tests {
             path: "/deployment".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -578,7 +578,7 @@ mod tests {
             path: "/something".to_string(),
             data: Value::Individual {
                 data: "invalid".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

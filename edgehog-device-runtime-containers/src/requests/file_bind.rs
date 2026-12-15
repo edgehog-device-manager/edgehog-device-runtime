@@ -46,8 +46,8 @@ pub struct CreateFileBind {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
     use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
     use pretty_assertions::assert_eq;
     use uuid::Uuid;
@@ -89,7 +89,7 @@ pub(crate) mod tests {
             path: "/bind".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

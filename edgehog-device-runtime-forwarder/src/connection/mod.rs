@@ -332,9 +332,10 @@ mod tests {
         let url = Url::parse(&url).expect("failed to parse Url");
         let http_rep = create_http_req_proto(url);
 
+        let tls = astarte_device_tls::config().unwrap();
         let mut http = Http::new(
             http_rep
-                .request_builder()
+                .request_builder(&tls)
                 .expect("failed to retrieve request builder"),
         );
 

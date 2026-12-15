@@ -39,6 +39,16 @@ impl HttpBuilder {
     fn new(request: reqwest::RequestBuilder) -> Self {
         Self { request }
     }
+
+    fn try_from_req(
+        value: ProtoHttpRequest,
+        tls: &rustls::ClientConfig,
+    ) -> Result<Self, ConnectionError> {
+        value
+            .request_builder(tls)
+            .map(HttpBuilder::new)
+            .map_err(ConnectionError::from)
+    }
 }
 
 impl TransportBuilder for HttpBuilder {
@@ -51,17 +61,6 @@ impl TransportBuilder for HttpBuilder {
         _tx_ws: &Sender<ProtoMessage>,
     ) -> Result<Self::Connection, ConnectionError> {
         Ok(Http::new(self.request))
-    }
-}
-
-impl TryFrom<ProtoHttpRequest> for HttpBuilder {
-    type Error = ConnectionError;
-
-    fn try_from(value: ProtoHttpRequest) -> Result<Self, Self::Error> {
-        value
-            .request_builder()
-            .map(HttpBuilder::new)
-            .map_err(ConnectionError::from)
     }
 }
 
@@ -113,13 +112,14 @@ impl Transport for Http {
 
 impl Connection<HttpBuilder> {
     /// Initialize a new Http connection.
-    #[instrument(skip(tx_ws, http_req))]
+    #[instrument(skip(tx_ws, http_req, tls))]
     pub(crate) fn with_http(
         id: Id,
         tx_ws: Sender<ProtoMessage>,
         http_req: ProtoHttpRequest,
+        tls: &rustls::ClientConfig,
     ) -> Result<ConnectionHandle, ConnectionError> {
-        let http_builder = HttpBuilder::try_from(http_req)?;
+        let http_builder = HttpBuilder::try_from_req(http_req, tls)?;
         let con = Self::new(id, tx_ws, http_builder);
         Ok(con.spawn(WriteHandle::Http))
     }

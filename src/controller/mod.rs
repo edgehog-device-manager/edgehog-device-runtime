@@ -79,6 +79,15 @@ impl<C> Runtime<C> {
         opts: DeviceRuntimeOptions,
         client: C,
         cancel: CancellationToken,
+        #[cfg_attr(
+            not(any(
+                feature = "file-transfer",
+                feature = "forwarder",
+                all(feature = "zbus", target_os = "linux")
+            )),
+            expect(unused_variables)
+        )]
+        tls: &rustls::ClientConfig,
     ) -> eyre::Result<Self>
     where
         C: Client + PropAccess + Send + Sync + 'static,
@@ -106,9 +115,15 @@ impl<C> Runtime<C> {
 
         #[cfg(all(feature = "zbus", target_os = "linux"))]
         let ota_handler = if opts.ota.enabled {
-            let handle = OtaHandler::start(tasks, cancel.child_token(), client.clone(), &opts)
-                .await
-                .wrap_err("couldn't initialize ota handler")?;
+            let handle = OtaHandler::start(
+                tasks,
+                cancel.child_token(),
+                client.clone(),
+                &opts,
+                tls.clone(),
+            )
+            .await
+            .wrap_err("couldn't initialize ota handler")?;
 
             Some(handle)
         } else {
@@ -181,6 +196,7 @@ impl<C> Runtime<C> {
                 notify_cleanup,
                 storage_ready_rx,
                 cancel.child_token(),
+                tls.clone(),
             )
             .await
             .wrap_err("could't initialize file transfer")?;
@@ -190,7 +206,13 @@ impl<C> Runtime<C> {
 
         #[cfg(feature = "forwarder")]
         // Initialize the forwarder instance
-        let forwarder = Self::setup_forwarder(&client, opts.forwarder, tasks, cancel.child_token());
+        let forwarder = Self::setup_forwarder(
+            &client,
+            opts.forwarder,
+            tasks,
+            cancel.child_token(),
+            tls.clone(),
+        );
 
         Ok(Self {
             client,
@@ -267,6 +289,7 @@ impl<C> Runtime<C> {
         notify_cleanup: std::sync::Arc<tokio::sync::Notify>,
         storage_ready: tokio::sync::oneshot::Receiver<()>,
         cancel: CancellationToken,
+        tls: rustls::ClientConfig,
     ) -> eyre::Result<
         Option<mpsc::Sender<crate::file_transfer::interface::request::FileTransferRequest>>,
     >
@@ -303,6 +326,7 @@ impl<C> Runtime<C> {
                 device.clone(),
                 progress_tx,
                 notify_cleanup,
+                tls,
             )?
             .run(Arc::clone(&job_notify), storage_ready, cancel.clone()),
         );
@@ -359,6 +383,7 @@ impl<C> Runtime<C> {
         config: crate::forwarder::ForwarderArgs,
         tasks: &mut JoinSet<eyre::Result<()>>,
         cancel: CancellationToken,
+        tls: rustls::ClientConfig,
     ) -> Option<mpsc::Sender<edgehog_forwarder::astarte::SessionInfo>>
     where
         C: Client + PropAccess + Send + Sync + 'static,
@@ -371,7 +396,7 @@ impl<C> Runtime<C> {
 
         let (forwarder_tx, forwarder_rx) = mpsc::channel(EVENT_BUFFER);
 
-        let forwarder = crate::forwarder::Forwarder::new(client.clone());
+        let forwarder = crate::forwarder::Forwarder::new(client.clone(), tls);
 
         tasks.spawn(forwarder.run(forwarder_rx, cancel));
 
@@ -392,7 +417,7 @@ impl<C> Runtime<C> {
 
         while let Some(event) = self
             .cancel
-            .run_until_cancelled(self.client.recv())
+            .run_until_cancelled(self.client.recv_data())
             .await
             .flatten()
         {

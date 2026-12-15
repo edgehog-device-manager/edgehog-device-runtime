@@ -176,9 +176,6 @@ where
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::AstarteData;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
     use tempfile::TempDir;
@@ -208,7 +205,7 @@ mod tests {
         store.create_env_file(env_file.clone()).await.unwrap();
 
         let client = Client::default();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device

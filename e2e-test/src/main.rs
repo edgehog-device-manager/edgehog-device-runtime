@@ -158,13 +158,21 @@ async fn main() -> color_eyre::Result<()> {
         .wrap_err("couldn't connect to the store")?;
 
     let mut tasks = JoinSet::new();
+    let tls = astarte_device_tls::config().wrap_err("couldn't configure TLS")?;
 
     let client = astarte_options
-        .connect(&mut tasks, store, &device_options)
+        .connect(&mut tasks, store, &device_options, tls.clone())
         .await
         .wrap_err("couldn't connect to astarte")?;
 
-    let mut dm = Runtime::new(&mut tasks, device_options, client, CancellationToken::new()).await?;
+    let mut dm = Runtime::new(
+        &mut tasks,
+        device_options,
+        client,
+        CancellationToken::new(),
+        &tls,
+    )
+    .await?;
 
     tasks.spawn(async move {
         dm.run()

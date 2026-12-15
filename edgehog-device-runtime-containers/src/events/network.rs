@@ -93,9 +93,6 @@ impl From<NetworkEventStatus> for AstarteData {
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
     use astarte_test_utils::with_insta;
@@ -107,7 +104,7 @@ mod tests {
 
     #[tokio::test]
     async fn should_send_event() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         let id = Uuid::new_v4();

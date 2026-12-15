@@ -33,7 +33,7 @@
 //!
 //! The Builder reports prune events
 
-use astarte_device_sdk::chrono::{DateTime, Utc};
+use astarte_device_sdk::Timestamp;
 use bollard::models::EventMessage;
 use bollard::plugin::EventMessageTypeEnum;
 use tracing::{debug, warn};
@@ -50,11 +50,11 @@ pub struct ContainerRuntimeEvent {
 }
 
 impl ContainerRuntimeEvent {
-    pub(crate) fn timestamp(&self) -> Option<DateTime<Utc>> {
+    pub(crate) fn timestamp(&self) -> Option<Timestamp> {
         self.inner
             .time_nano
-            .map(DateTime::from_timestamp_nanos)
-            .or_else(|| self.inner.time.and_then(DateTime::from_timestamp_secs))
+            .and_then(|ns| Timestamp::from_nanosecond(i128::from(ns)).ok())
+            .or_else(|| self.inner.time.and_then(|s| Timestamp::from_second(s).ok()))
     }
 
     pub(crate) fn get_local_id(&self) -> Option<&str> {
@@ -230,7 +230,7 @@ mod tests {
         };
         assert_eq!(
             event.timestamp(),
-            Some(DateTime::from_timestamp_nanos(1_700_000_000_123_456_789))
+            Timestamp::from_nanosecond(1_700_000_000_123_456_789).ok()
         );
 
         let event_secs = ContainerRuntimeEvent {
@@ -242,7 +242,7 @@ mod tests {
         };
         assert_eq!(
             event_secs.timestamp(),
-            DateTime::from_timestamp_secs(1_700_000_000)
+            Timestamp::from_second(1_700_000_000).ok()
         );
 
         let event_none = ContainerRuntimeEvent {
