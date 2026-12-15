@@ -1,22 +1,20 @@
-/*
- * This file is part of Edgehog.
- *
- * Copyright 2022 SECO Mind Srl
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *   http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- *
- * SPDX-License-Identifier: Apache-2.0
- */
+// This file is part of Edgehog.
+//
+// Copyright 2022, 2026 SECO Mind Srl
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// SPDX-License-Identifier: Apache-2.0
 
 use std::{
     io,
@@ -26,6 +24,7 @@ use std::{
 
 use crate::repository::StateRepository;
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::io::AsyncWriteExt;
 use tracing::{debug, error};
 
 #[derive(thiserror::Error, Debug)]
@@ -83,12 +82,27 @@ where
     async fn write(&self, value: &T) -> Result<(), Self::Err> {
         let data_json = serde_json::to_string(value).map_err(FileStateError::Serialize)?;
 
-        tokio::fs::write(&self.path, &data_json)
+        let mut fs = tokio::fs::File::options()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&self.path)
             .await
             .map_err(|err| FileStateError::Write {
                 backtrace: err,
                 path: self.path.display().to_string(),
             })?;
+
+        fs.write_all(data_json.as_bytes())
+            .await
+            .map_err(|err| FileStateError::Write {
+                backtrace: err,
+                path: self.path.display().to_string(),
+            })?;
+        fs.sync_all().await.map_err(|err| FileStateError::Write {
+            backtrace: err,
+            path: self.path.display().to_string(),
+        })?;
 
         Ok(())
     }
