@@ -27,10 +27,10 @@ description.workspace = true
 
 [features]
 # Enable the local management of containers
-containers = ["dep:edgehog-containers"]
+containers = ["dep:async-trait", "dep:edgehog-containers", "dep:uuid"]
 
 [dependencies]
-async-trait.workspace = true
+async-trait = { workspace = true, optional = true }
 cfg-if.workspace = true
 edgehog-containers = { workspace = true, optional = true }
 edgehog-proto.workspace = true
@@ -40,7 +40,7 @@ tokio = { workspace = true, features = ["net", "fs"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tracing.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Enable mocking for the tests
