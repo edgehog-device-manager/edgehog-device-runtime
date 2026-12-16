@@ -33,6 +33,7 @@ bytes.workspace = true
 clap = { workspace = true, features = ["derive"] }
 color-eyre.workspace = true
 edgehog.workspace = true
+edgehog-config.workspace = true
 edgehog-store.workspace = true
 eyre.workspace = true
 hex.workspace = true
@@ -59,3 +60,7 @@ features = [
   "stream",
   "json",
 ]
+
+[dev-dependencies]
+httpmock.workspace = true
+tempfile.workspace = true

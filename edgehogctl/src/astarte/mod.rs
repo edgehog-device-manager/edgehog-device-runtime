@@ -18,6 +18,8 @@
 
 use clap::Subcommand;
 
+use crate::config::EdgehogConfig;
+
 use self::send::SendData;
 
 mod send;
@@ -29,9 +31,9 @@ pub(crate) enum Astarte {
 }
 
 impl Astarte {
-    pub(crate) async fn run(self) -> eyre::Result<()> {
+    pub(crate) async fn run(self, config: &EdgehogConfig) -> eyre::Result<()> {
         match self {
-            Astarte::SendData(cmd) => cmd.run().await,
+            Astarte::SendData(cmd) => cmd.run(config).await,
         }
     }
 }

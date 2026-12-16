@@ -58,6 +58,7 @@ pkgsFiles=$(
         <(listPackage "edgehogctl") \
         <(listPackage "hardware-id-service") \
         <(listPackage "led-manager-service") \
+        <(listPackage "ota-service") \
         <(listPackage "proto-codegen") |
         sort -i |
         uniq
