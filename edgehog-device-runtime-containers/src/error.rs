@@ -1,12 +1,12 @@
 // This file is part of Edgehog.
 //
-// Copyright 2023-2024 SECO Mind Srl
+// Copyright 2023, 2024, 2026 SECO Mind Srl
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//    http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -34,6 +34,10 @@ pub enum DockerError {
     Events(#[source] bollard::errors::Error),
     /// couldn't ping the docker daemon
     Ping(#[source] bollard::errors::Error),
+    /// couldn't retrieve docker system info
+    Info(#[source] bollard::errors::Error),
+    /// couldn't retrieve docker disk usage
+    DataUsage(#[source] bollard::errors::Error),
     /// couldn't complete the image operation
     Image(#[from] ImageError),
     /// couldn't complete the volume operation

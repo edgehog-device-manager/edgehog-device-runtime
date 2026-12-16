@@ -50,6 +50,8 @@ pub enum ImageError {
     ImageInUse(#[source] BollardError),
     /// couldn't list the images
     List(#[source] BollardError),
+    /// couldn't prune unused images
+    Prune(#[source] BollardError),
     /// couldn't convert container summary
     Convert(#[from] ConversionError),
     /// couldn't decode the registry auth

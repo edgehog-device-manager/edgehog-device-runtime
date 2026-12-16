@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use self::container::ContainersConfig;
 use self::file_transfer::FileTransferConfig;
+pub use self::file_transfer::Percentage;
 use self::forwarder::ForwarderConfig;
 use self::ota::OtaConfig;
 use self::sdk::{AstarteLibrary, DeviceSdkConfig, MessageHubConfig};
@@ -223,12 +224,14 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            housekeeping: None,
         });
         opt.merge(None);
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: Some(1),
+            housekeeping: None,
         });
         assert_eq!(opt, exp);
 
@@ -236,11 +239,13 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: None,
+            housekeeping: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(false),
             required: Some(true),
             max_retries: Some(1),
+            housekeeping: None,
         });
         assert_eq!(opt, exp);
 
@@ -249,11 +254,13 @@ mod tests {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            housekeeping: None,
         }));
         let exp = Some(ContainersConfig {
             enabled: Some(true),
             required: None,
             max_retries: None,
+            housekeeping: None,
         });
         assert_eq!(none_opt, exp);
 
@@ -272,6 +279,7 @@ mod tests {
                 enabled: Some(false),
                 required: None,
                 max_retries: Some(10),
+                housekeeping: None,
             }),
             telemetry_config: Some(vec![TelemetryInterfaceConfig {
                 interface_name: "io.edgehog.devicemanager.SystemStatus".to_string(),
@@ -290,6 +298,7 @@ mod tests {
                 enabled: Some(false),
                 required: Some(true),
                 max_retries: Some(10),
+                housekeeping: container::tests::mock_housekeeping_config(),
             }),
             service: service::tests::mock_service_config(),
             ota: ota::tests::mock_ota_config(),

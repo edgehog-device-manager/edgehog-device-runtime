@@ -1,0 +1,7 @@
+---
+source: edgehog-device-runtime-config/src/container.rs
+expression: toml_str
+---
+enabled = true
+interval_secs = 1800
+storage_reserved = 25

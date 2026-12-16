@@ -44,10 +44,12 @@ mod device;
 pub mod file_transfer;
 #[cfg(feature = "forwarder")]
 pub mod forwarder;
+#[cfg(any(feature = "file-transfer", feature = "containers"))]
+pub(crate) mod fs;
 pub(crate) mod http;
 #[cfg(feature = "file-transfer")]
 pub mod io;
-#[cfg(feature = "file-transfer")]
+#[cfg(any(feature = "file-transfer", feature = "containers"))]
 pub(crate) mod jobs;
 #[cfg(all(feature = "zbus", target_os = "linux"))]
 mod led_behavior;
@@ -244,13 +246,13 @@ impl TryFrom<ConfigFile> for DeviceManagerOptions {
 pub(crate) mod tests {
     use insta::assert_snapshot;
 
-    #[cfg(feature = "file-transfer")]
+    #[cfg(any(feature = "file-transfer", feature = "containers"))]
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct Hexdump<T>(pub(crate) T)
     where
         T: std::borrow::Borrow<[u8]>;
 
-    #[cfg(feature = "file-transfer")]
+    #[cfg(any(feature = "file-transfer", feature = "containers"))]
     impl<T> std::fmt::Display for Hexdump<T>
     where
         T: std::borrow::Borrow<[u8]>,
