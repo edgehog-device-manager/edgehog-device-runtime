@@ -189,7 +189,7 @@ impl<F> FileStorage<F> {
     }
 
     /// returns Ok(true) if the file exists and should not be downloaded again
-    #[instrument(skip(self), ret)]
+    #[instrument(skip_all, fields(%id, ?file_name), ret)]
     pub(crate) async fn file_exists(
         &self,
         id: &Uuid,

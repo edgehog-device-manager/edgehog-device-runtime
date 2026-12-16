@@ -19,9 +19,12 @@
 use std::io;
 
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::{AstarteData, FromEvent, IntoAstarteObject};
+use astarte_device_sdk::astarte_device_error::Error as AstarteError;
+use astarte_device_sdk::error::InterfaceError;
+use astarte_device_sdk::event::FromEventError;
+use astarte_device_sdk::{AstarteData, DeviceEvent, FromEvent, IntoAstarteObject};
 use eyre::eyre;
-use tracing::instrument;
+use tracing::{error, instrument, trace};
 
 use crate::{
     file_transfer::errno,
@@ -43,19 +46,76 @@ pub struct DeleteFile {
     pub(crate) force: Option<bool>,
 }
 
-impl DeleteFile {
-    pub(crate) const RESPONSE_TYPE: ActionType = ActionType::Delete;
+#[derive(Debug, Clone, PartialEq, FromEvent)]
+#[from_event(
+    interface = "io.edgehog.devicemanager.storage.MoveFile",
+    aggregation = "object",
+    path = "/request",
+    rename_all = "camelCase"
+)]
+pub struct MoveFile {
+    #[mapping(required)]
+    pub(crate) id: String,
+    #[mapping(required)]
+    pub(crate) source: String,
+    #[mapping(required)]
+    pub(crate) destination: String,
+    pub(crate) force: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum StorageRequest {
+    Delete(DeleteFile),
+    Move(MoveFile),
+}
+
+impl StorageRequest {
+    pub(crate) fn resp_id(&self) -> (&str, ActionType) {
+        match self {
+            StorageRequest::Delete(req) => (&req.id, ActionType::Delete),
+            StorageRequest::Move(req) => (&req.id, ActionType::Move),
+        }
+    }
+}
+
+impl FromEvent for StorageRequest {
+    type Err = AstarteError<FromEventError>;
+
+    #[instrument(fields(interface = event.interface, path = event.path), skip(event))]
+    fn from_event(event: DeviceEvent) -> Result<Self, Self::Err> {
+        trace!("parsing storage event");
+
+        match event.interface.as_str() {
+            "io.edgehog.devicemanager.storage.DeleteFile" => {
+                DeleteFile::from_event(event).map(StorageRequest::Delete)
+            }
+            "io.edgehog.devicemanager.storage.MoveFile" => {
+                MoveFile::from_event(event).map(StorageRequest::Move)
+            }
+            _ => {
+                error!("unrecognized event interface");
+
+                Err(AstarteError::with(
+                    FromEventError::Interface(InterfaceError::InterfaceNotFound),
+                    "unrecognized storage interface",
+                )
+                .set_ctx(event.interface))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionType {
     Delete,
+    Move,
 }
 
 impl std::fmt::Display for ActionType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Delete => f.write_str("delete"),
+            Self::Move => f.write_str("move"),
         }
     }
 }
@@ -73,6 +133,7 @@ impl TryFrom<StorageJobTag> for ActionType {
         match value {
             StorageJobTag::CleanUp => Err(eyre!("cleanup job shouldn't send reseponses")),
             StorageJobTag::Delete => Ok(ActionType::Delete),
+            StorageJobTag::Move => Ok(ActionType::Move),
         }
     }
 }
@@ -81,6 +142,7 @@ impl From<ActionType> for StorageJobTag {
     fn from(value: ActionType) -> Self {
         match value {
             ActionType::Delete => StorageJobTag::Delete,
+            ActionType::Move => StorageJobTag::Move,
         }
     }
 }
@@ -189,7 +251,52 @@ mod tests {
             },
         };
 
-        DeleteFile::from_event(event).unwrap();
+        let req = StorageRequest::from_event(event).unwrap();
+        assert!(matches!(req, StorageRequest::Delete(_)));
+    }
+
+    #[rstest]
+    #[case(Some(true))]
+    #[case(None)]
+    fn move_file_deserialize(#[case] force: Option<bool>) {
+        let mut items = vec![
+            (
+                "id".to_string(),
+                AstarteData::from(Uuid::from_u128(0u128).to_string()),
+            ),
+            (
+                "source".to_string(),
+                AstarteData::from(Uuid::from_u128(1u128).to_string()),
+            ),
+            (
+                "destination".to_string(),
+                AstarteData::from(Uuid::from_u128(2u128).to_string()),
+            ),
+        ];
+
+        if let Some(force) = force {
+            items.push(("force".to_string(), AstarteData::Boolean(force)));
+        }
+
+        let event = DeviceEvent {
+            interface: "io.edgehog.devicemanager.storage.MoveFile".to_string(),
+            path: "/request".to_string(),
+            data: astarte_device_sdk::Value::Object {
+                data: AstarteObject::from_iter(items),
+                timestamp: Utc::now(),
+            },
+        };
+
+        let req = StorageRequest::from_event(event).unwrap();
+        assert_eq!(
+            req,
+            StorageRequest::Move(MoveFile {
+                id: Uuid::from_u128(0u128).to_string(),
+                source: Uuid::from_u128(1u128).to_string(),
+                destination: Uuid::from_u128(2u128).to_string(),
+                force,
+            })
+        );
     }
 
     #[fixture]
@@ -225,11 +332,32 @@ mod tests {
         )
     }
 
+    #[fixture]
+    fn storage_response_move_ok() -> FileStorageResponse {
+        FileStorageResponse::success(FileStorageId {
+            id: Uuid::from_u128(0u128),
+            ty: ActionType::Move,
+        })
+    }
+
+    #[fixture]
+    fn storage_response_move_runtime() -> FileStorageResponse {
+        FileStorageResponse::runtime_error(
+            FileStorageId {
+                id: Uuid::from_u128(0u128),
+                ty: ActionType::Move,
+            },
+            eyre::eyre!("runtime move error"),
+        )
+    }
+
     #[rstest]
     #[case(storage_response_ok())]
     #[case(storage_response_validation())]
     #[case(storage_response_busy())]
     #[case(storage_response_runtime())]
+    #[case(storage_response_move_ok())]
+    #[case(storage_response_move_runtime())]
     fn storage_response_into_object(
         #[case] response: FileStorageResponse,
         #[context] ctx: Context,

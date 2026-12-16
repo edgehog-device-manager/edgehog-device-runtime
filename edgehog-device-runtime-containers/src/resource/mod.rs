@@ -24,7 +24,7 @@ use std::fmt::Display;
 use std::future::Future;
 
 use astarte_device_sdk::error::AstarteError;
-use tracing::{debug, warn};
+use tracing::{debug, instrument, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -157,6 +157,7 @@ where
 
     fn delete(&mut self, ctx: &mut Context<'_, D>) -> impl Future<Output = Result<()>> + Send;
 
+    #[instrument(skip_all, fields(id = %ctx.id))]
     async fn refresh(ctx: &mut Context<'_, D>) -> Result<()> {
         match Self::fetch(ctx).await {
             Ok(Some(_)) => {}
@@ -173,6 +174,7 @@ where
         Ok(())
     }
 
+    #[instrument(skip_all, fields(id = %ctx.id))]
     async fn up(mut ctx: Context<'_, D>) -> Result<Self> {
         let res = Self::fetch(&mut ctx).await.and_then(|opt| {
             opt.ok_or(ResourceError::Missing {
@@ -197,6 +199,7 @@ where
         Ok(resource)
     }
 
+    #[instrument(skip_all, fields(id = %ctx.id))]
     async fn down(mut ctx: Context<'_, D>) -> Result<()> {
         let res = Self::fetch(&mut ctx).await.and_then(|opt| {
             opt.ok_or(ResourceError::Missing {

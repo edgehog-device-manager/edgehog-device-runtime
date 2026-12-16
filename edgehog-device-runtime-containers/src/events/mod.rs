@@ -176,7 +176,7 @@ where
         Ok(())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip_all, fields(%id))]
     async fn refresh(&self, id: Id) -> eyre::Result<()> {
         self.tx
             .send(ContainerEvent::Refresh(id))
@@ -186,7 +186,7 @@ where
         Ok(())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip_all, fields(local_id))]
     async fn handle_container(
         &mut self,
         local_id: &str,

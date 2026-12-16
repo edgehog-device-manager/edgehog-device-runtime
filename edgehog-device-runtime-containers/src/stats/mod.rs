@@ -87,7 +87,7 @@ impl StatsMonitor {
     }
 
     /// Reads the stats of a container
-    #[instrument(skip(self))]
+    #[instrument(skip_all, fields(%container))]
     async fn read_stats(
         &self,
         container: &ContainerId,

@@ -772,7 +772,7 @@ impl<D> Service<D> {
         Ok(())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip_all, fields(%id))]
     async fn refresh(&mut self, id: Id)
     where
         D: Client + PropAccess + Send + Sync + 'static,
