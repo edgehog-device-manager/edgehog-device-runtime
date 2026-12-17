@@ -43,6 +43,8 @@ pub(crate) mod file_bind;
 pub(crate) mod image;
 pub(crate) mod network;
 pub(crate) mod network_options;
+pub(crate) mod secret;
+pub(crate) mod secret_ref;
 pub(crate) mod utils;
 pub(crate) mod volume;
 
@@ -100,6 +102,7 @@ pub(crate) struct Context<'a, D> {
     pub(crate) store: &'a mut StateStore,
     pub(crate) device: &'a mut D,
     pub(crate) client: &'a Docker,
+    pub(crate) store_dir: &'a std::path::Path,
 }
 
 /// State of the object for the request.
@@ -200,7 +203,7 @@ where
     }
 
     #[instrument(skip_all, fields(id = %ctx.id))]
-    async fn down(mut ctx: Context<'_, D>) -> Result<()> {
+    async fn remove(mut ctx: Context<'_, D>) -> Result<()> {
         let res = Self::fetch(&mut ctx).await.and_then(|opt| {
             opt.ok_or(ResourceError::Missing {
                 id: ctx.id,
@@ -221,7 +224,22 @@ where
             }
         }
 
-        Self::unset(&mut ctx).await?;
+        Ok(())
+    }
+
+    #[instrument(skip_all, fields(id = %ctx.id))]
+    async fn down(mut ctx: Context<'_, D>) -> Result<()> {
+        Self::remove(Context {
+            id: ctx.id,
+            store: ctx.store,
+            device: ctx.device,
+            client: ctx.client,
+            store_dir: ctx.store_dir,
+        })
+        .await?;
+
+        let res = Self::unset(&mut ctx).await;
+        Self::handle_error(&mut ctx, res).await?;
 
         Ok(())
     }

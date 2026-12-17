@@ -26,4 +26,6 @@ pub mod file_bind;
 pub mod image;
 pub mod network;
 pub mod network_options;
+pub mod secret;
+pub mod secret_ref;
 pub mod volume;

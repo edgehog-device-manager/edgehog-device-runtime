@@ -32,6 +32,7 @@ use crate::properties::{AvailableProp, Client};
 use crate::resource::file_bind::FileBindResource;
 
 use super::env_file::EnvFileResource;
+use super::secret_ref::SecretRefResource;
 use super::{Context, Create, Resource, ResourceError, Result, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +40,7 @@ pub(crate) struct ContainerResource {
     pub(crate) container: Container,
     pub(crate) file_binds: Vec<FileBindResource<'static>>,
     pub(crate) env_files: Vec<EnvFileResource<'static>>,
+    pub(crate) secret_refs: Vec<SecretRefResource>,
     /// Flag to only once fetch the props
     ///
     /// We need to query the props only when creating the container.
@@ -50,11 +52,13 @@ impl ContainerResource {
         container: Container,
         file_binds: Vec<FileBindResource<'static>>,
         env_files: Vec<EnvFileResource<'static>>,
+        secret_refs: Vec<SecretRefResource>,
     ) -> Self {
         Self {
             container,
             file_binds,
             env_files,
+            secret_refs,
             props_fetched: false,
         }
     }
@@ -219,6 +223,11 @@ impl ContainerResource {
                         .add_env_vars(std::iter::once(env.to_string()));
                 }
             }
+        }
+
+        for secret_ref in &self.secret_refs {
+            let bind = secret_ref.to_container_bind(ctx).await?;
+            self.container.add_binds(std::iter::once(bind));
         }
 
         Ok(())

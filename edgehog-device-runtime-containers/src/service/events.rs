@@ -45,6 +45,8 @@ use crate::{
         image::CreateImage,
         network::CreateNetwork,
         network_options::CreateNetworkOptions,
+        secret::CreateSecret,
+        secret_ref::CreateSecretRef,
         volume::{self, CreateVolume, VolumeCommand},
     },
     store::StateStore,
@@ -91,6 +93,12 @@ impl From<ContainerRequest> for PersistRequest {
             ContainerRequest::EnvFile(create_env_file) => {
                 Self::Deployment(DeploymentRequest::EnvFile(create_env_file))
             }
+            ContainerRequest::Secret(create_secret) => {
+                Self::Deployment(DeploymentRequest::Secret(create_secret))
+            }
+            ContainerRequest::SecretRef(create_secret_ref) => {
+                Self::Deployment(DeploymentRequest::SecretRef(create_secret_ref))
+            }
             ContainerRequest::Container(create_container) => {
                 Self::Deployment(DeploymentRequest::Container(create_container))
             }
@@ -127,6 +135,10 @@ enum DeploymentRequest {
     FileBind(CreateFileBind),
     /// Request to create an env file.
     EnvFile(CreateEnvFile),
+    /// Request to create a secret.
+    Secret(CreateSecret),
+    /// Request to create a secret reference.
+    SecretRef(CreateSecretRef),
     /// Request to create a container.
     Container(Box<CreateContainer>),
     /// Request to create a deployment.
@@ -149,6 +161,8 @@ impl DeploymentRequest {
             DeploymentRequest::NetworkOptions(value) => value.deployment_id.0,
             DeploymentRequest::FileBind(value) => value.deployment_id.0,
             DeploymentRequest::EnvFile(value) => value.deployment_id.0,
+            DeploymentRequest::Secret(value) => value.deployment_id.0,
+            DeploymentRequest::SecretRef(value) => value.deployment_id.0,
             DeploymentRequest::Deployment(create_deployment) => create_deployment.id.0,
             DeploymentRequest::DeploymentCommand(deployment_command) => deployment_command.id,
             DeploymentRequest::DeploymentUpdate(deployment_update) => deployment_update.from,
@@ -265,6 +279,12 @@ impl<D> ServiceHandle<D> {
                 self.store
                     .create_network_options(create_network_options)
                     .await
+            }
+            DeploymentRequest::Secret(create_secret) => {
+                self.store.create_secret(create_secret).await
+            }
+            DeploymentRequest::SecretRef(create_secret_ref) => {
+                self.store.create_secret_ref(create_secret_ref).await
             }
             DeploymentRequest::Container(create_container) => {
                 self.store.create_container(create_container).await
@@ -413,6 +433,22 @@ impl From<&ContainerRequest> for ContainerEvent {
                     deployment: create_env_file.deployment_id.0,
                 }
             }
+            ContainerRequest::Secret(create_secret) => {
+                let resource = Id::new(ResourceType::Secret, create_secret.id.0);
+
+                ContainerEvent::Resource {
+                    resource,
+                    deployment: create_secret.deployment_id.0,
+                }
+            }
+            ContainerRequest::SecretRef(create_secret_ref) => {
+                let resource = Id::new(ResourceType::SecretRef, create_secret_ref.id.0);
+
+                ContainerEvent::Resource {
+                    resource,
+                    deployment: create_secret_ref.deployment_id.0,
+                }
+            }
             ContainerRequest::Container(create_container) => {
                 let resource = Id::new(ResourceType::Container, create_container.id.0);
 
@@ -466,6 +502,8 @@ mod tests {
     use crate::requests::image::tests::create_image_req;
     use crate::requests::network::tests::create_network_req;
     use crate::requests::network_options::tests::create_network_options_req;
+    use crate::requests::secret::tests::create_secret_req;
+    use crate::requests::secret_ref::tests::create_secret_ref_req;
     use crate::requests::volume::tests::create_volume_req;
 
     use super::*;
@@ -481,6 +519,7 @@ mod tests {
         let device_request = create_device_request(DEPLOYMENT_ID);
         let file_bind = create_file_bind_req(DEPLOYMENT_ID);
         let env_file = create_env_file_req(DEPLOYMENT_ID);
+        let secret = create_secret_req(DEPLOYMENT_ID);
         let container = create_container_req(
             DEPLOYMENT_ID,
             &image,
@@ -488,7 +527,6 @@ mod tests {
             &network,
             &device_mapping,
             &device_request,
-            //  &network_options,
             &file_bind,
             &env_file,
         );
@@ -497,6 +535,7 @@ mod tests {
             Uuid::from(container.id),
             Uuid::from(network.id),
         );
+        let secret_ref = create_secret_ref_req(container.id.0, DEPLOYMENT_ID, secret.id.0);
         let cases = [
             (
                 ContainerRequest::Image(image.clone()),
@@ -555,6 +594,20 @@ mod tests {
                 },
             ),
             (
+                ContainerRequest::Secret(secret.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::Secret, secret.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
+                ContainerRequest::SecretRef(secret_ref.clone()),
+                ContainerEvent::Resource {
+                    resource: Id::new(ResourceType::SecretRef, secret_ref.id.0),
+                    deployment: DEPLOYMENT_ID,
+                },
+            ),
+            (
                 ContainerRequest::Container(Box::new(container.clone())),
                 ContainerEvent::Resource {
                     resource: Id::new(ResourceType::Container, container.id.0),
@@ -581,5 +634,85 @@ mod tests {
         let res = DeploymentStatus::from(case);
 
         assert_eq!(res, exp);
+    }
+
+    #[test]
+    fn persist_request_deployment_id() {
+        use crate::requests::{ReqUuid, VecReqUuid};
+
+        let other_id = Uuid::new_v4();
+        let volume_id = Uuid::new_v4();
+
+        let image = create_image_req(DEPLOYMENT_ID);
+        let volume = create_volume_req(DEPLOYMENT_ID);
+        let network = create_network_req(DEPLOYMENT_ID);
+        let device_mapping = create_device_mapping_req(DEPLOYMENT_ID);
+        let device_request = create_device_request(DEPLOYMENT_ID);
+        let file_bind = create_file_bind_req(DEPLOYMENT_ID);
+        let env_file = create_env_file_req(DEPLOYMENT_ID);
+        let secret = create_secret_req(DEPLOYMENT_ID);
+        let container = create_container_req(
+            DEPLOYMENT_ID,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        let network_options = create_network_options_req(
+            DEPLOYMENT_ID,
+            Uuid::from(container.id),
+            Uuid::from(network.id),
+        );
+        let secret_ref = create_secret_ref_req(container.id.0, DEPLOYMENT_ID, secret.id.0);
+        let create_deployment = CreateDeployment {
+            id: ReqUuid(DEPLOYMENT_ID),
+            containers: VecReqUuid(vec![container.id]),
+        };
+        let deployment_cmd = DeploymentCommand {
+            id: DEPLOYMENT_ID,
+            command: CommandValue::Start,
+        };
+        let deployment_update = DeploymentUpdate {
+            from: DEPLOYMENT_ID,
+            to: other_id,
+        };
+        let volume_cmd = VolumeCommand {
+            volume_id,
+            command: volume::CommandValue::Delete,
+        };
+
+        let deployment_cases = [
+            ContainerRequest::Image(image),
+            ContainerRequest::Volume(volume),
+            ContainerRequest::Network(network),
+            ContainerRequest::DeviceMapping(device_mapping),
+            ContainerRequest::DeviceRequest(device_request),
+            ContainerRequest::NetworkOptions(Box::new(network_options)),
+            ContainerRequest::FileBind(file_bind),
+            ContainerRequest::EnvFile(env_file),
+            ContainerRequest::Secret(secret),
+            ContainerRequest::SecretRef(secret_ref),
+            ContainerRequest::Container(Box::new(container)),
+            ContainerRequest::Deployment(create_deployment),
+            ContainerRequest::DeploymentCommand(deployment_cmd),
+            ContainerRequest::DeploymentUpdate(deployment_update),
+        ];
+
+        for req in deployment_cases {
+            match PersistRequest::from(req) {
+                PersistRequest::Deployment(dep_req) => {
+                    assert_eq!(dep_req.deployment_id(), DEPLOYMENT_ID);
+                }
+                PersistRequest::Volume(_) => panic!("expected deployment request"),
+            }
+        }
+
+        match PersistRequest::from(ContainerRequest::VolumeCommand(volume_cmd)) {
+            PersistRequest::Volume(vol_req) => assert_eq!(vol_req.volume_id(), volume_id),
+            PersistRequest::Deployment(_) => panic!("expected volume request"),
+        }
     }
 }
