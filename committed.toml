@@ -21,7 +21,7 @@ style = "conventional"
 # types and scope to the subject line.
 subject_length = 150
 subject_capitalized = false
-merge_commit = true
+merge_commit = false
 allowed_types = [
   # User facing
   "feat",
