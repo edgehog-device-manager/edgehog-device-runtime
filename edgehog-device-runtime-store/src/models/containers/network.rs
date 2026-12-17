@@ -1,12 +1,12 @@
 // This file is part of Edgehog.
 //
-// Copyright 2024 - 2025 SECO Mind Srl
+// Copyright 2024-2026 SECO Mind Srl
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//    http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,7 +21,7 @@
 use std::fmt::Display;
 
 use diesel::{
-    Associations, Insertable, Queryable, Selectable,
+    AsChangeset, Associations, HasQuery, Insertable, Queryable, Selectable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
     dsl::exists,
@@ -39,10 +39,11 @@ use crate::{
 };
 
 /// Container network with driver configuration.
-#[derive(Debug, Clone, Insertable, Queryable, Selectable, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::networks)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 #[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct Network {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
@@ -51,11 +52,25 @@ pub struct Network {
     /// Status of the network.
     pub status: NetworkStatus,
     /// Driver to use for the network.
-    pub driver: String,
+    pub driver: Option<String>,
     /// Mark the network as internal.
-    pub internal: bool,
+    pub internal: Option<bool>,
     /// Enable ipv6 for the network
-    pub enable_ipv6: bool,
+    pub enable_ipv6: Option<bool>,
+}
+
+impl Network {
+    /// Creates a missing [`Network`] placeholder with only its id and [`NetworkStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            local_id: None,
+            status: NetworkStatus::Missing,
+            driver: None,
+            internal: None,
+            enable_ipv6: None,
+        }
+    }
 }
 
 impl QueryModel for Network {
@@ -99,6 +114,8 @@ pub enum NetworkStatus {
     Published = 1,
     /// Created on the runtime.
     Created = 2,
+    /// Referenced by a container, but the network request has not been received yet.
+    Missing = 3,
 }
 
 impl Display for NetworkStatus {
@@ -107,6 +124,7 @@ impl Display for NetworkStatus {
             NetworkStatus::Received => write!(f, "Received"),
             NetworkStatus::Published => write!(f, "Published"),
             NetworkStatus::Created => write!(f, "Created"),
+            NetworkStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -125,6 +143,7 @@ impl TryFrom<i32> for NetworkStatus {
             0 => Ok(NetworkStatus::Received),
             1 => Ok(NetworkStatus::Published),
             2 => Ok(NetworkStatus::Created),
+            3 => Ok(NetworkStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -161,6 +180,7 @@ mod tests {
             NetworkStatus::Received,
             NetworkStatus::Published,
             NetworkStatus::Created,
+            NetworkStatus::Missing,
         ];
 
         for exp in variants {

@@ -88,6 +88,8 @@ pub enum SecretRefStatus {
     Received = 0,
     /// The secret reference was acknowledged.
     Published = 1,
+    /// The secret ref is missing in the db.
+    Missing = 2,
 }
 
 impl Display for SecretRefStatus {
@@ -95,6 +97,7 @@ impl Display for SecretRefStatus {
         match self {
             SecretRefStatus::Received => write!(f, "Received"),
             SecretRefStatus::Published => write!(f, "Published"),
+            SecretRefStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -112,6 +115,7 @@ impl TryFrom<i16> for SecretRefStatus {
         match value {
             0 => Ok(SecretRefStatus::Received),
             1 => Ok(SecretRefStatus::Published),
+            2 => Ok(SecretRefStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -146,7 +150,11 @@ mod tests {
 
     #[test]
     fn should_convert_status() {
-        let variants = [SecretRefStatus::Received, SecretRefStatus::Published];
+        let variants = [
+            SecretRefStatus::Received,
+            SecretRefStatus::Published,
+            SecretRefStatus::Missing,
+        ];
 
         for exp in variants {
             let val = i16::from(exp);

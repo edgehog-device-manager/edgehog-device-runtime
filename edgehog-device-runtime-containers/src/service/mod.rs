@@ -673,19 +673,25 @@ impl<D> Service<D> {
     {
         // Stop and remove the containers in reverse order before cleaning up mounted secret files
         for id in deployment.containers.values().rev().copied() {
-            ContainerResource::remove(self.context(id)).await?;
+            if !ContainerResource::is_missing(&self.context(id)).await? {
+                ContainerResource::remove(self.context(id)).await?;
+            }
+        }
+
+        for id in deployment.network_options {
+            NetworkOptionsResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.secret_refs {
-            SecretRefResource::down(self.context(id)).await?;
+            SecretRefResource::teardown(self.context(id)).await?;
         }
 
         for id in deployment.secrets {
-            SecretResource::unset(&mut self.context(id)).await?;
+            SecretResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.containers.values().rev().copied() {
-            ContainerResource::unset(&mut self.context(id)).await?;
+            ContainerResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.volumes {
@@ -693,27 +699,27 @@ impl<D> Service<D> {
         }
 
         for id in deployment.networks {
-            NetworkResource::down(self.context(id)).await?;
+            NetworkResource::teardown(self.context(id)).await?;
         }
 
         for id in deployment.images {
-            ImageResource::down(self.context(id)).await?;
+            ImageResource::teardown(self.context(id)).await?;
         }
 
         for id in deployment.device_mappings {
-            DeviceMappingResource::unset(&mut self.context(id)).await?;
+            DeviceMappingResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.device_requests {
-            DeviceRequestResource::unset(&mut self.context(id)).await?;
+            DeviceRequestResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.file_binds {
-            FileBindResource::unset(&mut self.context(id)).await?;
+            FileBindResource::clean_up(&mut self.context(id)).await?;
         }
 
         for id in deployment.env_files {
-            EnvFileResource::unset(&mut self.context(id)).await?;
+            EnvFileResource::clean_up(&mut self.context(id)).await?;
         }
 
         Deployment::unset(&mut self.context(deployment_id)).await?;
@@ -987,6 +993,7 @@ mod tests {
     use crate::network::{Network, NetworkId};
     use crate::properties::deployment::DeploymentStatus;
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
+    use crate::properties::network_options::AvailableNetworkOptionsStatus;
     use crate::properties::secret::SecretStatus as PropertySecretStatus;
     use crate::properties::secret::tests::{
         expect_available_secret_send_status, expect_available_secret_unset,
@@ -1022,6 +1029,9 @@ mod tests {
     use crate::requests::image::tests::create_image_request_event;
     use crate::requests::network::tests::create_network_req;
     use crate::requests::network::tests::create_network_request_event;
+    use crate::requests::network_options::tests::{
+        create_network_options_req, create_network_options_request_event,
+    };
     use crate::requests::secret::tests::{create_secret_event, create_secret_req};
     use crate::requests::secret_ref::tests::{create_secret_ref_event, create_secret_ref_req};
     use crate::requests::volume::tests::create_volume_req;
@@ -2941,6 +2951,734 @@ mod tests {
                 .await
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_incomplete_deployment_with_missing_resources() {
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let container_1 = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        let missing_container_id = crate::requests::ReqUuid(Uuid::new_v4());
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // Container 1 is published (its child resources are all Missing)
+        let container_prop = AvailableContainer::new(&container_1.id);
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &container_prop,
+            ContainerStatus::Received,
+        );
+
+        // Deployment is published
+        let endpoint = format!("/{deployment_id}/status");
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .withf(move |interface, path, value| {
+                interface == "io.edgehog.devicemanager.apps.AvailableDeployments"
+                    && path == endpoint
+                    && *value == DeploymentStatus::Stopped.to_string()
+            })
+            .returning(|_, _, _| Ok(()));
+
+        // Deployment Deleting event
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        // Container 1 is Published (with missing deps), so its Astarte property is unset.
+        // Container 2 and all child resources are Missing, so none of them unset Astarte properties.
+        expect_available_container_unset(&mut device, &mut seq, &container_1.id);
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
+
+        let create_container_req = create_container_request_event(&container_1);
+        let req = ContainerRequest::from_event(create_container_req).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let event = events.recv().await.unwrap();
+        service.on_event(event).await;
+
+        let create_deployment_req = create_deployment_request_event(
+            &deployment_id.to_string(),
+            &[
+                &container_1.id.to_string(),
+                &missing_container_id.to_string(),
+            ],
+        );
+        let deployment_req = ContainerRequest::from_event(create_deployment_req).unwrap();
+        handle.on_event(&cancel, deployment_req).await.unwrap();
+        let deployment_event = events.recv().await.unwrap();
+        service.on_event(deployment_event).await;
+
+        let delete = ContainerRequest::DeploymentCommand(DeploymentCommand {
+            id: deployment_id,
+            command: CommandValue::Delete,
+        });
+        handle.on_event(&cancel, delete).await.unwrap();
+        let delete_event = events.recv().await.unwrap();
+        service.on_event(delete_event).await;
+
+        // Verify all unused Missing rows were cleaned up from SQLite
+        assert!(
+            !service
+                .store
+                .is_container_missing(missing_container_id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !service
+                .store
+                .check_container_exists(container_1.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(!service.store.is_image_missing(image.id.0).await.unwrap());
+        assert!(
+            !service
+                .store
+                .is_network_missing(network.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(!service.store.is_volume_missing(volume.id.0).await.unwrap());
+        assert!(
+            !service
+                .store
+                .is_device_mapping_missing(device_mapping.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !service
+                .store
+                .is_device_request_missing(device_request.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !service
+                .store
+                .is_file_bind_missing(file_bind.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !service
+                .store
+                .is_env_file_missing(env_file.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_delete_missing_volume_on_volume_command() {
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        // Cloned device for ServiceHandle: receives VolumeEvent::Error from persist_volume_request
+        let volume_id = volume.id.0;
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(move || {
+                let mut handle_device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+                handle_device
+                    .expect_send_object_with_timestamp()
+                    .once()
+                    .withf(move |interface, path, obj, _| {
+                        interface == "io.edgehog.devicemanager.apps.VolumeEvent"
+                            && path == format!("/{volume_id}")
+                            && obj.get("status") == Some(&AstarteData::from("Error"))
+                    })
+                    .returning(|_, _, _, _| Ok(()));
+                handle_device
+            });
+
+        // Container 1 is published (its referenced volume is Missing)
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &AvailableContainer::new(&container.id),
+            ContainerStatus::Received,
+        );
+
+        // VolumeCommand::Delete on Missing volume triggers VolumeResource::on_error (not deletion)
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .withf(move |interface, path, obj, _| {
+                interface == "io.edgehog.devicemanager.apps.VolumeEvent"
+                    && path == format!("/{volume_id}")
+                    && obj.get("status") == Some(&AstarteData::from("Error"))
+            })
+            .returning(|_, _, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableVolumes"),
+                predicate::eq(format!("/{volume_id}/status")),
+                predicate::eq(AstarteData::from(AvailableVolumeStatus::Error)),
+            )
+            .returning(|_, _, _| Ok(()));
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableVolumes"),
+                predicate::eq(format!("/{volume_id}/created")),
+                predicate::eq(AstarteData::Boolean(false)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
+
+        let mut minimal_container = container.clone();
+        minimal_container.network_ids = None;
+        minimal_container.device_mapping_ids = None;
+        minimal_container.device_request_ids = None;
+        minimal_container.file_bind_ids = None;
+        minimal_container.env_file_ids = None;
+
+        let container_req =
+            ContainerRequest::from_event(create_container_request_event(&minimal_container))
+                .unwrap();
+        handle.on_event(&cancel, container_req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let vol_cmd = ContainerRequest::VolumeCommand(VolumeCommand {
+            volume_id,
+            command: volume::CommandValue::Delete,
+        });
+        handle.on_event(&cancel, vol_cmd).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        // Volume must remain Missing and container must still be incomplete (cannot fetch without volume)
+        assert!(service.store.is_volume_missing(volume_id).await.unwrap());
+        assert!(
+            service
+                .store
+                .find_container(minimal_container.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_incomplete_deployment_with_network_options() {
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let network_id = Uuid::new_v4();
+        let network_options = create_network_options_req(deployment_id, container_id, network_id);
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // 1. NetworkOptions published
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworkOptions"),
+                predicate::eq(format!("/{}/status", network_options.id)),
+                predicate::eq(AstarteData::from(AvailableNetworkOptionsStatus::Present)),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        // 2. Deployment published
+        let endpoint = format!("/{deployment_id}/status");
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .withf(move |interface, path, value| {
+                interface == "io.edgehog.devicemanager.apps.AvailableDeployments"
+                    && path == endpoint
+                    && *value == DeploymentStatus::Stopped.to_string()
+            })
+            .returning(|_, _, _| Ok(()));
+
+        // 3. Deployment Deleting event
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        // 4. NetworkOptions unset before Missing container and Missing network are deleted from store
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworkOptions"),
+                predicate::eq(format!("/{}/status", network_options.id)),
+            )
+            .returning(|_, _| Ok(()));
+
+        // 5. Deployment unset
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
+
+        // Receive NetworkOptions BEFORE container and network exist
+        let net_opts_req =
+            ContainerRequest::from_event(create_network_options_request_event(&network_options))
+                .unwrap();
+        handle.on_event(&cancel, net_opts_req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let create_deployment_req = create_deployment_request_event(
+            &deployment_id.to_string(),
+            &[&container_id.to_string()],
+        );
+        let deployment_req = ContainerRequest::from_event(create_deployment_req).unwrap();
+        handle.on_event(&cancel, deployment_req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let delete = ContainerRequest::DeploymentCommand(DeploymentCommand {
+            id: deployment_id,
+            command: CommandValue::Delete,
+        });
+        handle.on_event(&cancel, delete).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        // Verify network_options, missing container, and missing network are all cleaned up
+        assert!(
+            !service
+                .store
+                .is_container_missing(container_id)
+                .await
+                .unwrap()
+        );
+        assert!(!service.store.is_network_missing(network_id).await.unwrap());
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_incomplete_deployment_with_secret_refs() {
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        let deployment_id = Uuid::new_v4();
+        let container_id = Uuid::new_v4();
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // 1. SecretRef published (Received only, since Secret is Missing)
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Received,
+        );
+
+        // 2. Deployment published
+        let endpoint = format!("/{deployment_id}/status");
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .withf(move |interface, path, value| {
+                interface == "io.edgehog.devicemanager.apps.AvailableDeployments"
+                    && path == endpoint
+                    && *value == DeploymentStatus::Stopped.to_string()
+            })
+            .returning(|_, _, _| Ok(()));
+
+        // 3. Deployment Deleting event
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        // 4. SecretRef unset (Missing secret and Missing container do not unset Astarte properties)
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref.id.0);
+
+        // 5. Deployment unset
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
+
+        // Receive SecretRef BEFORE container and secret exist
+        let secret_ref_req =
+            ContainerRequest::from_event(create_secret_ref_event(&secret_ref)).unwrap();
+        handle.on_event(&cancel, secret_ref_req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let create_deployment_req = create_deployment_request_event(
+            &deployment_id.to_string(),
+            &[&container_id.to_string()],
+        );
+        let deployment_req = ContainerRequest::from_event(create_deployment_req).unwrap();
+        handle.on_event(&cancel, deployment_req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let delete = ContainerRequest::DeploymentCommand(DeploymentCommand {
+            id: deployment_id,
+            command: CommandValue::Delete,
+        });
+        handle.on_event(&cancel, delete).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        assert!(
+            !service
+                .store
+                .is_container_missing(container_id)
+                .await
+                .unwrap()
+        );
+        assert!(!service.store.is_secret_missing(secret_id).await.unwrap());
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_incomplete_deployment_with_container_and_missing_secret() {
+        let tempdir = TempDir::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret_id);
+
+        let client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+
+        // 1. Container published (image + secret are Missing -> Received only)
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &AvailableContainer::new(&container.id),
+            ContainerStatus::Received,
+        );
+
+        // 2. SecretRef published (secret is Missing -> Received only)
+        expect_available_secret_ref_send_status(
+            &mut device,
+            &mut seq,
+            &secret_ref.id.0,
+            PropertySecretRefStatus::Received,
+        );
+
+        // 3. Deployment published
+        let endpoint = format!("/{deployment_id}/status");
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .withf(move |interface, path, value| {
+                interface == "io.edgehog.devicemanager.apps.AvailableDeployments"
+                    && path == endpoint
+                    && *value == DeploymentStatus::Stopped.to_string()
+            })
+            .returning(|_, _, _| Ok(()));
+
+        // 4. Deployment Deleting event
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        // 5. SecretRef unset, then Container unset (Missing image & secret do not unset Astarte)
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref.id.0);
+        expect_available_container_unset(&mut device, &mut seq, &container.id);
+
+        // 6. Deployment unset
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, mut handle, mut events) = mock_service(&tempdir, client, device).await;
+
+        let req = ContainerRequest::from_event(create_container_request_event(&container)).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let req = ContainerRequest::from_event(create_secret_ref_event(&secret_ref)).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let create_deployment_req = create_deployment_request_event(
+            &deployment_id.to_string(),
+            &[&container.id.to_string()],
+        );
+        let req = ContainerRequest::from_event(create_deployment_req).unwrap();
+        handle.on_event(&cancel, req).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        let delete = ContainerRequest::DeploymentCommand(DeploymentCommand {
+            id: deployment_id,
+            command: CommandValue::Delete,
+        });
+        handle.on_event(&cancel, delete).await.unwrap();
+        let ev = events.recv().await.unwrap();
+        service.on_event(ev).await;
+
+        assert!(!service.store.is_secret_missing(secret_id).await.unwrap());
+        assert!(!service.store.is_image_missing(image.id.0).await.unwrap());
+        assert!(
+            !service
+                .store
+                .check_container_exists(container.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

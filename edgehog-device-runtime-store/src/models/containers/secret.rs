@@ -25,7 +25,7 @@ use diesel::backend::Backend;
 use diesel::deserialize::{FromSql, FromSqlRow};
 use diesel::dsl::exists;
 use diesel::expression::AsExpression;
-use diesel::prelude::Insertable;
+use diesel::prelude::{AsChangeset, Insertable};
 use diesel::serialize::{IsNull, ToSql};
 use diesel::sql_types::SmallInt;
 use diesel::sqlite::Sqlite;
@@ -36,16 +36,29 @@ use crate::models::{ExistsFilterById, QueryModel};
 use crate::schema::containers::secrets;
 
 /// Container secret to be mounted in a container.
-#[derive(Clone, Insertable, HasQuery, PartialEq, Eq)]
+#[derive(Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::secrets)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct Secret<'a> {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
     /// Status of the secret.
     pub status: SecretStatus,
     /// Raw binary content of the secret.
-    pub content: Cow<'a, [u8]>,
+    pub content: Option<Cow<'a, [u8]>>,
+}
+
+impl Secret<'static> {
+    /// Creates a missing [`Secret`] placeholder with only its id and [`SecretStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: SecretStatus::Missing,
+            content: None,
+        }
+    }
 }
 
 impl Debug for Secret<'_> {
@@ -81,6 +94,8 @@ pub enum SecretStatus {
     Received = 0,
     /// The secret was acknowledged.
     Published = 1,
+    /// Referenced by a secret ref, but the secret request has not been received yet.
+    Missing = 2,
 }
 
 impl Display for SecretStatus {
@@ -88,6 +103,7 @@ impl Display for SecretStatus {
         match self {
             SecretStatus::Received => write!(f, "Received"),
             SecretStatus::Published => write!(f, "Published"),
+            SecretStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -105,6 +121,7 @@ impl TryFrom<i16> for SecretStatus {
         match value {
             0 => Ok(SecretStatus::Received),
             1 => Ok(SecretStatus::Published),
+            2 => Ok(SecretStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -139,7 +156,11 @@ mod tests {
 
     #[test]
     fn should_convert_status() {
-        let variants = [SecretStatus::Received, SecretStatus::Published];
+        let variants = [
+            SecretStatus::Received,
+            SecretStatus::Published,
+            SecretStatus::Missing,
+        ];
 
         for exp in variants {
             let val = i16::from(exp);

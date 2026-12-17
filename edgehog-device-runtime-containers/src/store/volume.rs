@@ -18,16 +18,18 @@
 
 use std::collections::HashMap;
 
-use diesel::{ExpressionMethods, OptionalExtension, RunQueryDsl, delete, insert_or_ignore_into};
-use diesel::{QueryDsl, update};
+use diesel::dsl::exists;
+use diesel::{
+    ExpressionMethods, HasQuery, OptionalExtension, QueryDsl, RunQueryDsl, delete, insert_into,
+    insert_or_ignore_into, select, update,
+};
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::container::ContainerMissingVolume;
 use edgehog_store::models::containers::volume::{
     ReclaimPolicy, Volume, VolumeDriverOpts, VolumeStatus,
 };
-use edgehog_store::schema::containers::{container_volumes, volume_driver_opts, volumes};
+use edgehog_store::schema::containers::{volume_driver_opts, volumes};
 use itertools::Itertools;
 use tracing::instrument;
 use uuid::Uuid;
@@ -47,19 +49,21 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(volumes::table)
-                    .values(&volume)
-                    .execute(writer)?;
+                let modified = diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(volumes::table)
+                        .values(&volume)
+                        .on_conflict(volumes::id)
+                        .do_update()
+                        .set(&volume),
+                    volumes::status.eq(VolumeStatus::Missing),
+                )
+                .execute(writer)?;
 
-                insert_or_ignore_into(volume_driver_opts::table)
-                    .values(opts)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_volumes::table)
-                    .values(ContainerMissingVolume::find_by_volume(&volume.id))
-                    .execute(writer)?;
-
-                delete(ContainerMissingVolume::find_by_volume(&volume.id)).execute(writer)?;
+                if modified > 0 {
+                    insert_or_ignore_into(volume_driver_opts::table)
+                        .values(opts)
+                        .execute(writer)?;
+                }
 
                 Ok(())
             })
@@ -68,14 +72,33 @@ impl StateStore {
         Ok(())
     }
 
+    /// Returns `true` if the volume exists in the store with [`VolumeStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_volume_missing(&self, id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    Volume::find_id(&SqlUuid::new(id))
+                        .filter(volumes::status.eq(VolumeStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
+    }
+
     /// Updates the status of a volume
     #[instrument(skip(self))]
     pub(crate) async fn update_volume_status(&self, id: Uuid, status: VolumeStatus) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(Volume::find_id(&SqlUuid::new(id)))
-                    .set(volumes::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    Volume::find_id(&SqlUuid::new(id))
+                        .filter(volumes::status.ne(VolumeStatus::Missing)),
+                )
+                .set(volumes::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -130,12 +153,25 @@ impl StateStore {
         let volume = self
             .handle
             .for_read(move |reader| {
-                let Some(volume): Option<Volume> = Volume::find_id(&SqlUuid::new(id))
+                let Some(volume): Option<Volume> = Volume::query()
+                    .filter(volumes::id.eq(SqlUuid::new(id)))
+                    .filter(volumes::status.ne(VolumeStatus::Missing))
                     .first(reader)
                     .optional()?
                 else {
                     return Ok(None);
                 };
+
+                let driver = volume.driver.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing driver for volume {}", volume.id),
+                    })
+                })?;
+                let reclaim_policy = volume.reclaim_policy.ok_or_else(|| {
+                    HandleError::from_app(StoreError::Conversion {
+                        ctx: format!("missing reclaim_policy for volume {}", volume.id),
+                    })
+                })?;
 
                 let driver_opts: HashMap<String, String> = volume_driver_opts::table
                     .filter(volume_driver_opts::volume_id.eq(&SqlUuid::new(id)))
@@ -145,8 +181,8 @@ impl StateStore {
                     .collect();
 
                 Ok(Some(VolumeResource::new(
-                    ContainerVolume::new(*volume.id, volume.driver, driver_opts),
-                    volume.reclaim_policy,
+                    ContainerVolume::new(*volume.id, driver, driver_opts),
+                    reclaim_policy,
                 )))
             })
             .await?;
@@ -159,9 +195,12 @@ impl StateStore {
     pub(crate) async fn check_volume_exists(&self, id: Uuid) -> Result<bool> {
         self.handle
             .for_read(move |reader| {
-                Volume::exists(&SqlUuid::new(id))
-                    .get_result::<bool>(reader)
-                    .map_err(HandleError::Query)
+                select(exists(
+                    Volume::find_id(&SqlUuid::new(id))
+                        .filter(volumes::status.ne(VolumeStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
             })
             .await
             .map_err(StoreError::Handle)
@@ -189,8 +228,8 @@ impl TryFrom<CreateVolume> for Volume {
         let volume = Self {
             id: SqlUuid::new(id),
             status: VolumeStatus::default(),
-            driver,
-            reclaim_policy,
+            driver: Some(driver),
+            reclaim_policy: Some(reclaim_policy),
         };
 
         Ok(volume)
@@ -241,7 +280,8 @@ pub(crate) mod tests {
         store
             .handle
             .for_read(move |reader| {
-                Volume::find_id(&SqlUuid::new(id))
+                Volume::query()
+                    .filter(volumes::id.eq(SqlUuid::new(id)))
                     .first(reader)
                     .optional()
                     .map_err(HandleError::Query)
@@ -296,8 +336,8 @@ pub(crate) mod tests {
         let exp = Volume {
             id: SqlUuid::new(volume_id),
             status: VolumeStatus::Received,
-            driver: "local".to_string(),
-            reclaim_policy: ReclaimPolicy::default(),
+            driver: Some("local".to_string()),
+            reclaim_policy: Some(ReclaimPolicy::default()),
         };
 
         assert_eq!(res, exp);
@@ -344,8 +384,8 @@ pub(crate) mod tests {
         let exp = Volume {
             id: SqlUuid::new(volume.id.0),
             status: VolumeStatus::Received,
-            driver: "local".to_string(),
-            reclaim_policy: ReclaimPolicy::default(),
+            driver: Some("local".to_string()),
+            reclaim_policy: Some(ReclaimPolicy::default()),
         };
 
         assert_eq!(res, exp);
@@ -415,8 +455,8 @@ pub(crate) mod tests {
         let exp = Volume {
             id: SqlUuid::new(volume_id),
             status: VolumeStatus::Published,
-            driver: "local".to_string(),
-            reclaim_policy: ReclaimPolicy::default(),
+            driver: Some("local".to_string()),
+            reclaim_policy: Some(ReclaimPolicy::default()),
         };
 
         assert_eq!(res, exp);

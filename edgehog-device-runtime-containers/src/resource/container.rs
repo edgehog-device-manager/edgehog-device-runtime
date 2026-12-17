@@ -293,12 +293,21 @@ where
         Ok(())
     }
 
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_container_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_container(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableContainer::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_container(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 
@@ -375,6 +384,42 @@ where
             .remove(ctx.client)
             .await
             .map_err(ResourceError::docker)?;
+
+        Ok(())
+    }
+
+    async fn remove(mut ctx: Context<'_, D>) -> Result<()> {
+        match Self::fetch(&mut ctx).await {
+            Ok(Some((state, mut resource))) => match state {
+                State::Missing => {
+                    debug!(%state, "resource already missing");
+                }
+                State::Existing | State::Recreatable => {
+                    debug!(%state, "resource found, deleting it");
+
+                    let res = resource.delete(&mut ctx).await;
+                    Self::handle_error(&mut ctx, res).await?;
+                }
+            },
+            Ok(None) => {
+                if ctx.store.check_container_exists(ctx.id).await? {
+                    debug!("container has missing resources, skipping runtime removal");
+
+                    return Ok(());
+                }
+
+                let id = ctx.id;
+                return Self::handle_error(
+                    &mut ctx,
+                    Err(ResourceError::Missing {
+                        id,
+                        resource: <Self as Create<D>>::RESOURCE_NAME,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => return Self::handle_error(&mut ctx, Err(error)).await,
+        }
 
         Ok(())
     }

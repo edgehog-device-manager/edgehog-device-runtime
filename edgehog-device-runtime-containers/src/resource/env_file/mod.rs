@@ -89,15 +89,24 @@ impl<'a> EnvFileResource<'a> {
     where
         D: PropAccess + Send + Sync + 'static,
     {
-        match self.inner.target_type {
+        let target_type = self.inner.target_type.ok_or(ResourceError::Invalid {
+            id: self.inner.id.0,
+            resource: "env file",
+            ctx: "missing target type",
+        })?;
+        let target_id = self
+            .inner
+            .target_id
+            .as_deref()
+            .ok_or(ResourceError::Invalid {
+                id: self.inner.id.0,
+                resource: "env file",
+                ctx: "missing target id",
+            })?;
+
+        match target_type {
             TargetType::Storage => {
-                file_store_device_path(
-                    ctx.device,
-                    "env file",
-                    self.inner.id.0,
-                    &self.inner.target_id,
-                )
-                .await
+                file_store_device_path(ctx.device, "env file", self.inner.id.0, target_id).await
             }
         }
     }
@@ -146,12 +155,21 @@ where
 
         Ok(())
     }
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_env_file_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_env_file(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableEnvFile::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_env_file(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 

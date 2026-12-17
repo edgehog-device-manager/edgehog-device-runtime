@@ -99,15 +99,24 @@ impl<'a> FileBindResource<'a> {
     where
         D: PropAccess + Send + Sync + 'static,
     {
-        match self.inner.target_type {
+        let target_type = self.inner.target_type.ok_or(ResourceError::Invalid {
+            id: self.inner.id.0,
+            resource: "file bind",
+            ctx: "missing target type",
+        })?;
+        let target_id = self
+            .inner
+            .target_id
+            .as_deref()
+            .ok_or(ResourceError::Invalid {
+                id: self.inner.id.0,
+                resource: "file bind",
+                ctx: "missing target id",
+            })?;
+
+        match target_type {
             TargetType::Storage => {
-                file_store_device_path(
-                    ctx.device,
-                    "file bind",
-                    self.inner.id.0,
-                    &self.inner.target_id,
-                )
-                .await
+                file_store_device_path(ctx.device, "file bind", self.inner.id.0, target_id).await
             }
         }
     }
@@ -116,6 +125,16 @@ impl<'a> FileBindResource<'a> {
     where
         D: PropAccess + Send + Sync + 'static,
     {
+        let mountpoint = self
+            .inner
+            .mountpoint
+            .as_deref()
+            .ok_or(ResourceError::Invalid {
+                id: self.inner.id.0,
+                resource: "file bind",
+                ctx: "missing mountpoint",
+            })?;
+
         let path_on_device = self.path_on_device(ctx).await?;
 
         // The container runtime requires absolute paths.
@@ -141,10 +160,10 @@ impl<'a> FileBindResource<'a> {
 
         let bind = match &self.inner.options {
             Some(opt) => {
-                format!("{path_on_device}:{}:{opt}", self.inner.mountpoint)
+                format!("{path_on_device}:{mountpoint}:{opt}")
             }
             None => {
-                format!("{path_on_device}:{}", self.inner.mountpoint)
+                format!("{path_on_device}:{mountpoint}")
             }
         };
 
@@ -168,12 +187,21 @@ where
 
         Ok(())
     }
+    async fn is_missing(ctx: &Context<'_, D>) -> Result<bool> {
+        ctx.store
+            .is_file_bind_missing(ctx.id)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn delete_store(ctx: &mut Context<'_, D>) -> Result<()> {
+        ctx.store.delete_file_bind(ctx.id).await.map_err(Into::into)
+    }
+
     async fn unset(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableFileBind::new(&ctx.id).unset(ctx.device).await?;
 
-        ctx.store.delete_file_bind(ctx.id).await?;
-
-        Ok(())
+        Self::delete_store(ctx).await
     }
 }
 

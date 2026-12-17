@@ -18,23 +18,30 @@
 
 use diesel::dsl::exists;
 use diesel::{
-    CombineDsl, ExpressionMethods, NullableExpressionMethods, QueryDsl, RunQueryDsl,
-    SqliteConnection, delete, insert_or_ignore_into, select, update,
+    BoolExpressionMethods, CombineDsl, ExpressionMethods, NullableExpressionMethods, QueryDsl,
+    RunQueryDsl, SqliteConnection, delete, insert_or_ignore_into, select, update,
 };
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::container::Container;
+use edgehog_store::models::containers::container::{Container, ContainerStatus};
 use edgehog_store::models::containers::deployment::{
-    Deployment, DeploymentContainer, DeploymentMissingContainer, DeploymentStatus,
+    Deployment, DeploymentContainer, DeploymentStatus,
 };
+use edgehog_store::models::containers::device_mapping::DeviceMappingStatus;
+use edgehog_store::models::containers::device_request::DeviceRequestStatus;
+use edgehog_store::models::containers::file_bind::{EnvFileStatus, FileBindStatus};
+use edgehog_store::models::containers::image::ImageStatus;
+use edgehog_store::models::containers::network::NetworkStatus;
+use edgehog_store::models::containers::network_options::NetworkOptionsStatus;
+use edgehog_store::models::containers::secret::SecretStatus;
+use edgehog_store::models::containers::secret_ref::SecretRefStatus;
+use edgehog_store::models::containers::volume::VolumeStatus;
 use edgehog_store::schema::containers::{
     container_device_mappings, container_device_requests, container_env_files,
-    container_file_binds, container_missing_device_mappings, container_missing_device_requests,
-    container_missing_env_files, container_missing_file_binds, container_missing_images,
-    container_missing_networks, container_missing_volumes, container_networks, container_volumes,
-    containers, deployment_containers, deployment_missing_containers, deployments, network_options,
-    secret_refs,
+    container_file_binds, container_networks, container_volumes, containers, deployment_containers,
+    deployments, device_mappings, device_requests, env_files, file_binds, images, network_options,
+    networks, secret_refs, secrets, volumes,
 };
 use itertools::Itertools;
 use tracing::{debug, instrument};
@@ -54,9 +61,13 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(deployments::table)
+                let modified = insert_or_ignore_into(deployments::table)
                     .values(&deployment)
                     .execute(writer)?;
+
+                if modified == 0 {
+                    return Ok(());
+                }
 
                 for (idx, container_id) in containers.into_iter().enumerate() {
                     let idx = i64::try_from(idx).map_err(|error|{
@@ -65,26 +76,17 @@ impl StateStore {
                         HandleError::Application(error.into())
                     })?;
 
-                    let exists: bool = Container::exists(&container_id).get_result(writer)?;
+                    insert_or_ignore_into(containers::table)
+                        .values(Container::missing(container_id))
+                        .execute(writer)?;
 
-                    if !exists {
-                        insert_or_ignore_into(deployment_missing_containers::table)
-                            .values(DeploymentMissingContainer {
-                                deployment_id: deployment.id,
-                                container_id,
-                                idx,
-                            })
-                            .execute(writer)?;
-
-                    } else {
-                        insert_or_ignore_into(deployment_containers::table)
-                            .values(DeploymentContainer {
-                                deployment_id: deployment.id,
-                                container_id,
-                                idx,
-                            })
-                            .execute(writer)?;
-                    }
+                    insert_or_ignore_into(deployment_containers::table)
+                        .values(DeploymentContainer {
+                            deployment_id: deployment.id,
+                            container_id,
+                            idx,
+                        })
+                        .execute(writer)?;
                 }
 
                 Ok(())
@@ -206,8 +208,10 @@ impl StateStore {
                 }
 
                 let containers = deployment_containers::table
+                    .inner_join(containers::table)
                     .select(deployment_containers::container_id)
                     .filter(deployment_containers::deployment_id.eq(id))
+                    .filter(containers::status.ne(ContainerStatus::Missing))
                     .order_by(deployment_containers::idx)
                     .load::<SqlUuid>(reader)?;
 
@@ -270,6 +274,12 @@ impl StateStore {
                     .inner_join(containers::table.inner_join(container_networks::table))
                     .filter(deployment_containers::deployment_id.eq(id))
                     .select(container_networks::network_id)
+                    .union(
+                        deployment_containers::table
+                            .inner_join(containers::table.inner_join(network_options::table))
+                            .filter(deployment_containers::deployment_id.eq(id))
+                            .select(network_options::network_id),
+                    )
                     .load::<SqlUuid>(reader)?
                     .into_iter()
                     .map(Uuid::from)
@@ -371,31 +381,41 @@ impl StateStore {
                 }
 
                 // Delete only the resources present in this deployment
-                let containers = Deployment::join_resources()
+                let exclusive_containers: Vec<SqlUuid> = deployment_containers::table
                     .filter(deployment_containers::deployment_id.eq(id))
+                    .select(deployment_containers::container_id)
+                    .except(
+                        deployment_containers::table
+                            .filter(deployment_containers::deployment_id.ne(id))
+                            .select(deployment_containers::container_id),
+                    )
+                    .load::<SqlUuid>(reader)?;
+
+                if exclusive_containers.is_empty() {
+                    return Ok(Some(DeploymentResource::default()));
+                }
+
+                let containers = deployment_containers::table
+                    .filter(deployment_containers::deployment_id.eq(id))
+                    .filter(deployment_containers::container_id.eq_any(&exclusive_containers))
                     .select((
                         deployment_containers::idx,
                         deployment_containers::container_id,
                     ))
-                    .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select((
-                                deployment_containers::idx,
-                                deployment_containers::container_id,
-                            )),
-                    )
+                    .order_by(deployment_containers::idx)
                     .load::<(i64, SqlUuid)>(reader)?
                     .into_iter()
                     .map(|(idx, id)| (idx, Uuid::from(id)))
                     .collect();
 
-                let images = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
+                let images = containers::table
+                    .filter(containers::id.eq_any(&exclusive_containers))
+                    .filter(containers::image_id.is_not_null())
                     .select(containers::image_id.assume_not_null())
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
+                        containers::table
+                            .filter(containers::id.ne_all(&exclusive_containers))
+                            .filter(containers::image_id.is_not_null())
                             .select(containers::image_id.assume_not_null()),
                     )
                     .load::<SqlUuid>(reader)?
@@ -403,121 +423,129 @@ impl StateStore {
                     .map(Uuid::from)
                     .collect();
 
-                let volumes = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_volumes::volume_id.nullable())
+                let volumes = container_volumes::table
+                    .filter(container_volumes::container_id.eq_any(&exclusive_containers))
+                    .select(container_volumes::volume_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_volumes::volume_id.nullable()),
+                        container_volumes::table
+                            .filter(container_volumes::container_id.ne_all(&exclusive_containers))
+                            .select(container_volumes::volume_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_volume| container_volume.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let networks = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_networks::network_id.nullable())
-                    .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_networks::network_id.nullable()),
+                let networks = container_networks::table
+                    .filter(container_networks::container_id.eq_any(&exclusive_containers))
+                    .select(container_networks::network_id)
+                    .union(
+                        network_options::table
+                            .filter(network_options::container_id.eq_any(&exclusive_containers))
+                            .select(network_options::network_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .except(
+                        container_networks::table
+                            .filter(container_networks::container_id.ne_all(&exclusive_containers))
+                            .select(container_networks::network_id),
+                    )
+                    .except(
+                        network_options::table
+                            .filter(network_options::container_id.ne_all(&exclusive_containers))
+                            .select(network_options::network_id),
+                    )
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_network| container_network.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let device_mappings = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_device_mappings::device_mapping_id.nullable())
+                let device_mappings = container_device_mappings::table
+                    .filter(container_device_mappings::container_id.eq_any(&exclusive_containers))
+                    .select(container_device_mappings::device_mapping_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_device_mappings::device_mapping_id.nullable()),
+                        container_device_mappings::table
+                            .filter(
+                                container_device_mappings::container_id
+                                    .ne_all(&exclusive_containers),
+                            )
+                            .select(container_device_mappings::device_mapping_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_device_mapping| container_device_mapping.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let device_requests = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_device_requests::device_request_id.nullable())
+                let device_requests = container_device_requests::table
+                    .filter(container_device_requests::container_id.eq_any(&exclusive_containers))
+                    .select(container_device_requests::device_request_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_device_requests::device_request_id.nullable()),
+                        container_device_requests::table
+                            .filter(
+                                container_device_requests::container_id
+                                    .ne_all(&exclusive_containers),
+                            )
+                            .select(container_device_requests::device_request_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_device_request| container_device_request.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let file_binds = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_file_binds::file_bind_id.nullable())
+                let file_binds = container_file_binds::table
+                    .filter(container_file_binds::container_id.eq_any(&exclusive_containers))
+                    .select(container_file_binds::file_bind_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_file_binds::file_bind_id.nullable()),
+                        container_file_binds::table
+                            .filter(
+                                container_file_binds::container_id.ne_all(&exclusive_containers),
+                            )
+                            .select(container_file_binds::file_bind_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_file_binds| container_file_binds.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let env_files = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(container_env_files::env_file_id.nullable())
+                let env_files = container_env_files::table
+                    .filter(container_env_files::container_id.eq_any(&exclusive_containers))
+                    .select(container_env_files::env_file_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(container_env_files::env_file_id.nullable()),
+                        container_env_files::table
+                            .filter(container_env_files::container_id.ne_all(&exclusive_containers))
+                            .select(container_env_files::env_file_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|container_env_files| container_env_files.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let network_options = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(network_options::id.nullable())
-                    .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(network_options::id.nullable()),
-                    )
-                    .load::<Option<SqlUuid>>(reader)?
+                let network_options = network_options::table
+                    .filter(network_options::container_id.eq_any(&exclusive_containers))
+                    .select(network_options::id)
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|network_options| network_options.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let secrets = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(secret_refs::secret_id.nullable())
+                let secrets = secret_refs::table
+                    .filter(secret_refs::container_id.eq_any(&exclusive_containers))
+                    .select(secret_refs::secret_id)
                     .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(secret_refs::secret_id.nullable()),
+                        secret_refs::table
+                            .filter(secret_refs::container_id.ne_all(&exclusive_containers))
+                            .select(secret_refs::secret_id),
                     )
-                    .load::<Option<SqlUuid>>(reader)?
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|secret_id| secret_id.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
-                let secret_refs = Deployment::join_resources()
-                    .filter(deployment_containers::deployment_id.eq(id))
-                    .select(secret_refs::id.nullable())
-                    .except(
-                        Deployment::join_resources()
-                            .filter(deployment_containers::deployment_id.ne(id))
-                            .select(secret_refs::id.nullable()),
-                    )
-                    .load::<Option<SqlUuid>>(reader)?
+                let secret_refs = secret_refs::table
+                    .filter(secret_refs::container_id.eq_any(&exclusive_containers))
+                    .select(secret_refs::id)
+                    .load::<SqlUuid>(reader)?
                     .into_iter()
-                    .filter_map(|secret_ref_id| secret_ref_id.map(Uuid::from))
+                    .map(Uuid::from)
                     .collect();
 
                 Ok(Some(DeploymentResource {
@@ -556,8 +584,10 @@ impl StateStore {
                 let to = SqlUuid::new(to);
 
                 let containers = deployment_containers::table
+                    .inner_join(containers::table)
                     .select(deployment_containers::container_id)
                     .filter(deployment_containers::deployment_id.eq(from))
+                    .filter(containers::status.ne(ContainerStatus::Missing))
                     // Exclude container in the update
                     .except(
                         deployment_containers::table
@@ -589,8 +619,14 @@ fn is_deployment_complete(
     }
 
     let has_missing_containers = select(exists(
-        deployment_missing_containers::table
-            .filter(deployment_missing_containers::deployment_id.eq(id)),
+        deployment_containers::table
+            .inner_join(containers::table)
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(
+                containers::status
+                    .eq(ContainerStatus::Missing)
+                    .or(containers::image_id.is_null()),
+            ),
     ))
     .first::<bool>(reader)?;
     if has_missing_containers {
@@ -599,8 +635,9 @@ fn is_deployment_complete(
 
     let has_missing_images = select(exists(
         deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_images::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
+            .inner_join(containers::table.inner_join(images::table))
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(images::status.eq(ImageStatus::Missing)),
     ))
     .first::<bool>(reader)?;
     if has_missing_images {
@@ -609,8 +646,11 @@ fn is_deployment_complete(
 
     let has_missing_networks = select(exists(
         deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_networks::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
+            .inner_join(
+                containers::table.inner_join(container_networks::table.inner_join(networks::table)),
+            )
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(networks::status.eq(NetworkStatus::Missing)),
     ))
     .first::<bool>(reader)?;
     if has_missing_networks {
@@ -619,38 +659,53 @@ fn is_deployment_complete(
 
     let has_missing_volumes = select(exists(
         deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_volumes::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
+            .inner_join(
+                containers::table.inner_join(container_volumes::table.inner_join(volumes::table)),
+            )
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(volumes::status.eq(VolumeStatus::Missing)),
     ))
     .first::<bool>(reader)?;
     if has_missing_volumes {
         return Ok(false);
     }
 
-    let has_missing_device_mappings = select(exists(
-        deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_device_mappings::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
-    ))
-    .first::<bool>(reader)?;
+    let has_missing_device_mappings =
+        select(exists(
+            deployment_containers::table
+                .inner_join(containers::table.inner_join(
+                    container_device_mappings::table.inner_join(device_mappings::table),
+                ))
+                .filter(deployment_containers::deployment_id.eq(id))
+                .filter(device_mappings::status.eq(DeviceMappingStatus::Missing)),
+        ))
+        .first::<bool>(reader)?;
     if has_missing_device_mappings {
         return Ok(false);
     }
 
-    let has_missing_device_requests = select(exists(
-        deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_device_requests::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
-    ))
-    .first::<bool>(reader)?;
+    let has_missing_device_requests =
+        select(exists(
+            deployment_containers::table
+                .inner_join(containers::table.inner_join(
+                    container_device_requests::table.inner_join(device_requests::table),
+                ))
+                .filter(deployment_containers::deployment_id.eq(id))
+                .filter(device_requests::status.eq(DeviceRequestStatus::Missing)),
+        ))
+        .first::<bool>(reader)?;
     if has_missing_device_requests {
         return Ok(false);
     }
 
     let has_missing_file_binds = select(exists(
         deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_file_binds::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
+            .inner_join(
+                containers::table
+                    .inner_join(container_file_binds::table.inner_join(file_binds::table)),
+            )
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(file_binds::status.eq(FileBindStatus::Missing)),
     ))
     .first::<bool>(reader)?;
     if has_missing_file_binds {
@@ -659,12 +714,48 @@ fn is_deployment_complete(
 
     let has_missing_env_files = select(exists(
         deployment_containers::table
-            .inner_join(containers::table.inner_join(container_missing_env_files::table))
-            .filter(deployment_containers::deployment_id.eq(id)),
+            .inner_join(
+                containers::table
+                    .inner_join(container_env_files::table.inner_join(env_files::table)),
+            )
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(env_files::status.eq(EnvFileStatus::Missing)),
+    ))
+    .first::<bool>(reader)?;
+    if has_missing_env_files {
+        return Ok(false);
+    }
+
+    let has_missing_network_options = select(exists(
+        deployment_containers::table
+            .inner_join(
+                containers::table.inner_join(network_options::table.inner_join(networks::table)),
+            )
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(
+                network_options::status
+                    .eq(NetworkOptionsStatus::Missing)
+                    .or(networks::status.eq(NetworkStatus::Missing)),
+            ),
+    ))
+    .first::<bool>(reader)?;
+    if has_missing_network_options {
+        return Ok(false);
+    }
+
+    let has_missing_secret_refs = select(exists(
+        deployment_containers::table
+            .inner_join(containers::table.inner_join(secret_refs::table.inner_join(secrets::table)))
+            .filter(deployment_containers::deployment_id.eq(id))
+            .filter(
+                secret_refs::status
+                    .eq(SecretRefStatus::Missing)
+                    .or(secrets::status.eq(SecretStatus::Missing)),
+            ),
     ))
     .first::<bool>(reader)?;
 
-    Ok(!has_missing_env_files)
+    Ok(!has_missing_secret_refs)
 }
 
 impl From<CreateDeployment> for Deployment {
@@ -1593,6 +1684,557 @@ mod tests {
             network_options: FxHashSet::from_iter([network_options.id.0]),
             secrets: FxHashSet::default(),
             secret_refs: FxHashSet::default(),
+        };
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn find_deployment_for_delete_includes_exclusive_missing_resources() {
+        let tmp = TempDir::with_prefix("delete_missing_resources").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_1_id = Uuid::new_v4();
+        let deployment_2_id = Uuid::new_v4();
+
+        let shared_image = create_image_req(deployment_1_id);
+        let exclusive_volume = create_volume_req(deployment_1_id);
+        let shared_network = create_network_req(deployment_1_id);
+        let exclusive_dm = create_device_mapping_req(deployment_1_id);
+        let exclusive_dr = create_device_request(deployment_1_id);
+        let exclusive_fb = create_file_bind_req(deployment_1_id);
+        let exclusive_ef = create_env_file_req(deployment_1_id);
+
+        let container_1 = create_container_req(
+            deployment_1_id,
+            &shared_image,
+            &exclusive_volume,
+            &shared_network,
+            &exclusive_dm,
+            &exclusive_dr,
+            &exclusive_fb,
+            &exclusive_ef,
+        );
+        let missing_container_id = ReqUuid(Uuid::new_v4());
+
+        // Create container_1 with all its referenced resources still Missing
+        store
+            .create_container(Box::new(container_1.clone()))
+            .await
+            .unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_1_id),
+                containers: VecReqUuid(vec![container_1.id, missing_container_id]),
+            })
+            .await
+            .unwrap();
+
+        // Deployment 2 shares shared_image and shared_network (both still Missing)
+        let mut container_2 = create_container_req(
+            deployment_2_id,
+            &shared_image,
+            &exclusive_volume,
+            &shared_network,
+            &exclusive_dm,
+            &exclusive_dr,
+            &exclusive_fb,
+            &exclusive_ef,
+        );
+        container_2.volume_ids = None;
+        container_2.device_mapping_ids = None;
+        container_2.device_request_ids = None;
+        container_2.file_bind_ids = None;
+        container_2.env_file_ids = None;
+        store
+            .create_container(Box::new(container_2.clone()))
+            .await
+            .unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_2_id),
+                containers: VecReqUuid(vec![container_2.id]),
+            })
+            .await
+            .unwrap();
+
+        let res = store
+            .find_deployment_for_delete(deployment_1_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, container_1.id.0), (1, missing_container_id.0)]),
+            images: FxHashSet::default(),
+            volumes: FxHashSet::from_iter([exclusive_volume.id.0]),
+            networks: FxHashSet::default(),
+            device_mappings: FxHashSet::from_iter([exclusive_dm.id.0]),
+            device_requests: FxHashSet::from_iter([exclusive_dr.id.0]),
+            file_binds: FxHashSet::from_iter([exclusive_fb.id.0]),
+            env_files: FxHashSet::from_iter([exclusive_ef.id.0]),
+            network_options: FxHashSet::default(),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
+        };
+
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn find_deployment_for_delete_preserves_resources_used_by_unattached_container() {
+        let tmp = TempDir::with_prefix("unattached_container_delete").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_1_id = Uuid::new_v4();
+        let unattached_deployment_id = Uuid::new_v4();
+
+        let shared_image = create_image_req(deployment_1_id);
+        let shared_volume = create_volume_req(deployment_1_id);
+        let shared_network = create_network_req(deployment_1_id);
+        let shared_dm = create_device_mapping_req(deployment_1_id);
+        let shared_dr = create_device_request(deployment_1_id);
+        let shared_fb = create_file_bind_req(deployment_1_id);
+        let shared_ef = create_env_file_req(deployment_1_id);
+
+        let container_1 = create_container_req(
+            deployment_1_id,
+            &shared_image,
+            &shared_volume,
+            &shared_network,
+            &shared_dm,
+            &shared_dr,
+            &shared_fb,
+            &shared_ef,
+        );
+        // Create deployment 1 with container_1 while all shared resources are Missing
+        store
+            .create_container(Box::new(container_1.clone()))
+            .await
+            .unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_1_id),
+                containers: VecReqUuid(vec![container_1.id]),
+            })
+            .await
+            .unwrap();
+
+        // Create container_2 referencing the same resources, without creating its deployment yet
+        let container_2 = create_container_req(
+            unattached_deployment_id,
+            &shared_image,
+            &shared_volume,
+            &shared_network,
+            &shared_dm,
+            &shared_dr,
+            &shared_fb,
+            &shared_ef,
+        );
+        store
+            .create_container(Box::new(container_2.clone()))
+            .await
+            .unwrap();
+
+        let res = store
+            .find_deployment_for_delete(deployment_1_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, container_1.id.0)]),
+            images: FxHashSet::default(),
+            volumes: FxHashSet::default(),
+            networks: FxHashSet::default(),
+            device_mappings: FxHashSet::default(),
+            device_requests: FxHashSet::default(),
+            file_binds: FxHashSet::default(),
+            env_files: FxHashSet::default(),
+            network_options: FxHashSet::default(),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
+        };
+
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn create_deployment_duplicate_does_not_insert_orphan_missing_containers() {
+        let tmp = TempDir::with_prefix("duplicate_deployment").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = ReqUuid(Uuid::new_v4());
+        let c1 = ReqUuid(Uuid::new_v4());
+        let c2 = ReqUuid(Uuid::new_v4());
+
+        store
+            .create_deployment(CreateDeployment {
+                id: deployment_id,
+                containers: VecReqUuid(vec![c1]),
+            })
+            .await
+            .unwrap();
+
+        store
+            .create_deployment(CreateDeployment {
+                id: deployment_id,
+                containers: VecReqUuid(vec![c1, c2]),
+            })
+            .await
+            .unwrap();
+
+        assert!(!store.is_container_missing(c2.0).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn find_complete_deployment_with_network_options_only_network() {
+        let tmp = TempDir::with_prefix("complete_dep_net_opts_only").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let network_options =
+            create_network_options_req(deployment_id, container.id.0, network.id.0);
+
+        store.create_image(image.clone()).await.unwrap();
+        store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        store
+            .create_network_options(Box::new(network_options.clone()))
+            .await
+            .unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        // Incomplete while the network referenced only by network_options is Missing
+        assert_eq!(
+            store.find_complete_deployment(deployment_id).await.unwrap(),
+            None
+        );
+
+        // Once network arrives, deployment is complete and includes the network
+        store.create_network(network.clone()).await.unwrap();
+        let res = store
+            .find_complete_deployment(deployment_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, container.id.0)]),
+            images: FxHashSet::from_iter([image.id.0]),
+            volumes: FxHashSet::default(),
+            networks: FxHashSet::from_iter([network.id.0]),
+            device_mappings: FxHashSet::default(),
+            device_requests: FxHashSet::default(),
+            file_binds: FxHashSet::default(),
+            env_files: FxHashSet::default(),
+            network_options: FxHashSet::from_iter([network_options.id.0]),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
+        };
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn find_deployment_for_delete_with_network_options_only_network() {
+        let tmp = TempDir::with_prefix("delete_net_opts_only").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_1_id = Uuid::new_v4();
+        let deployment_2_id = Uuid::new_v4();
+
+        let image = create_image_req(deployment_1_id);
+        let volume = create_volume_req(deployment_1_id);
+        let exclusive_network = create_network_req(deployment_1_id);
+        let shared_network = create_network_req(deployment_1_id);
+        let device_mapping = create_device_mapping_req(deployment_1_id);
+        let device_request = create_device_request(deployment_1_id);
+        let file_bind = create_file_bind_req(deployment_1_id);
+        let env_file = create_env_file_req(deployment_1_id);
+
+        let mut container_1 = create_container_req(
+            deployment_1_id,
+            &image,
+            &volume,
+            &exclusive_network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container_1.network_ids = None;
+        container_1.volume_ids = None;
+        container_1.device_mapping_ids = None;
+        container_1.device_request_ids = None;
+        container_1.file_bind_ids = None;
+        container_1.env_file_ids = None;
+
+        let net_opts_exclusive =
+            create_network_options_req(deployment_1_id, container_1.id.0, exclusive_network.id.0);
+        let net_opts_shared =
+            create_network_options_req(deployment_1_id, container_1.id.0, shared_network.id.0);
+
+        store
+            .create_container(Box::new(container_1.clone()))
+            .await
+            .unwrap();
+        store
+            .create_network_options(Box::new(net_opts_exclusive.clone()))
+            .await
+            .unwrap();
+        store
+            .create_network_options(Box::new(net_opts_shared.clone()))
+            .await
+            .unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_1_id),
+                containers: VecReqUuid(vec![container_1.id]),
+            })
+            .await
+            .unwrap();
+
+        // Unattached container referencing shared_network only via network_options
+        let mut container_2 = create_container_req(
+            deployment_2_id,
+            &image,
+            &volume,
+            &shared_network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container_2.network_ids = None;
+        container_2.volume_ids = None;
+        container_2.device_mapping_ids = None;
+        container_2.device_request_ids = None;
+        container_2.file_bind_ids = None;
+        container_2.env_file_ids = None;
+
+        let net_opts_other =
+            create_network_options_req(deployment_2_id, container_2.id.0, shared_network.id.0);
+        store
+            .create_network_options(Box::new(net_opts_other))
+            .await
+            .unwrap();
+
+        let res = store
+            .find_deployment_for_delete(deployment_1_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, container_1.id.0)]),
+            images: FxHashSet::from_iter([image.id.0]),
+            volumes: FxHashSet::default(),
+            networks: FxHashSet::from_iter([exclusive_network.id.0]),
+            device_mappings: FxHashSet::default(),
+            device_requests: FxHashSet::default(),
+            file_binds: FxHashSet::default(),
+            env_files: FxHashSet::default(),
+            network_options: FxHashSet::from_iter([net_opts_exclusive.id.0, net_opts_shared.id.0]),
+            secrets: FxHashSet::default(),
+            secret_refs: FxHashSet::default(),
+        };
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn find_complete_deployment_with_missing_secret() {
+        let tmp = TempDir::with_prefix("complete_dep_missing_secret").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let secret = create_secret_req(deployment_id);
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
+
+        store.create_image(image.clone()).await.unwrap();
+        store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        store.create_secret_ref(secret_ref.clone()).await.unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        // Incomplete while the secret referenced by secret_ref is Missing
+        assert_eq!(
+            store.find_complete_deployment(deployment_id).await.unwrap(),
+            None
+        );
+
+        // Once secret arrives, deployment is complete and includes secret + secret_ref
+        store.create_secret(secret.clone()).await.unwrap();
+        let res = store
+            .find_complete_deployment(deployment_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, container.id.0)]),
+            images: FxHashSet::from_iter([image.id.0]),
+            volumes: FxHashSet::default(),
+            networks: FxHashSet::default(),
+            device_mappings: FxHashSet::default(),
+            device_requests: FxHashSet::default(),
+            file_binds: FxHashSet::default(),
+            env_files: FxHashSet::default(),
+            network_options: FxHashSet::default(),
+            secrets: FxHashSet::from_iter([secret.id.0]),
+            secret_refs: FxHashSet::from_iter([secret_ref.id.0]),
+        };
+        assert_eq!(res, exp);
+    }
+
+    #[tokio::test]
+    async fn find_deployment_for_delete_with_missing_and_shared_secrets() {
+        let tmp = TempDir::with_prefix("delete_secrets_missing_shared").unwrap();
+        let db_file = tmp.path().join("state.db");
+        let db_file = db_file.to_str().unwrap();
+
+        let handle = db::Handle::open(db_file).await.unwrap();
+        let store = StateStore::new(handle);
+
+        let deployment_1_id = Uuid::new_v4();
+        let deployment_2_id = Uuid::new_v4();
+
+        let exclusive_secret = create_secret_req(deployment_1_id);
+        let shared_secret = create_secret_req(deployment_1_id);
+        let missing_container_id = ReqUuid(Uuid::new_v4());
+        let unattached_container_id = Uuid::new_v4();
+
+        let sref_exclusive = create_secret_ref_req(
+            missing_container_id.0,
+            deployment_1_id,
+            exclusive_secret.id.0,
+        );
+        let sref_shared =
+            create_secret_ref_req(missing_container_id.0, deployment_1_id, shared_secret.id.0);
+
+        // Secret refs created before missing container and secrets
+        store
+            .create_secret_ref(sref_exclusive.clone())
+            .await
+            .unwrap();
+        store.create_secret_ref(sref_shared.clone()).await.unwrap();
+        store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_1_id),
+                containers: VecReqUuid(vec![missing_container_id]),
+            })
+            .await
+            .unwrap();
+
+        // Unattached container referencing shared_secret
+        let sref_other =
+            create_secret_ref_req(unattached_container_id, deployment_2_id, shared_secret.id.0);
+        store.create_secret_ref(sref_other).await.unwrap();
+
+        let res = store
+            .find_deployment_for_delete(deployment_1_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let exp = DeploymentResource {
+            containers: BTreeMap::from_iter([(0, missing_container_id.0)]),
+            images: FxHashSet::default(),
+            volumes: FxHashSet::default(),
+            networks: FxHashSet::default(),
+            device_mappings: FxHashSet::default(),
+            device_requests: FxHashSet::default(),
+            file_binds: FxHashSet::default(),
+            env_files: FxHashSet::default(),
+            network_options: FxHashSet::default(),
+            secrets: FxHashSet::from_iter([exclusive_secret.id.0]),
+            secret_refs: FxHashSet::from_iter([sref_exclusive.id.0, sref_shared.id.0]),
         };
         assert_eq!(res, exp);
     }

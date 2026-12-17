@@ -21,10 +21,10 @@
 use std::{borrow::Cow, fmt::Display, ops::Deref, str::FromStr};
 
 use diesel::{
-    Associations, ExpressionMethods, HasQuery, Insertable, QueryDsl, Queryable, Selectable,
+    AsChangeset, Associations, HasQuery, Insertable, Queryable, Selectable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
-    dsl::{Eq, Filter, exists},
+    dsl::exists,
     expression::AsExpression,
     select,
     serialize::{IsNull, ToSql},
@@ -39,16 +39,17 @@ use crate::models::containers::image::Image;
 use crate::models::containers::network::Network;
 use crate::models::containers::volume::Volume;
 use crate::models::{ExistsFilterById, QueryModel};
-use crate::schema::containers::{
-    container_missing_device_mappings, container_missing_device_requests, container_missing_images,
-    container_missing_networks, container_missing_volumes, containers,
-};
+use crate::schema::containers::containers;
 
 /// Container configuration.
-#[derive(Debug, Clone, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Insertable, Queryable, Associations, Selectable, AsChangeset, PartialEq, Eq,
+)]
 #[diesel(table_name = crate::schema::containers::containers)]
 #[diesel(belongs_to(Image))]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct Container<'a> {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
@@ -142,6 +143,56 @@ pub struct Container<'a> {
     pub runtime: Option<Cow<'a, str>>,
 }
 
+impl Container<'static> {
+    /// Creates a missing [`Container`] placeholder with only its id and [`ContainerStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            local_id: None,
+            image_id: None,
+            status: ContainerStatus::Missing,
+            network_mode: None,
+            hostname: None,
+            restart_policy: None,
+            restart_policy_maximum_retry_count: None,
+            cpu_period: None,
+            cpu_quota: None,
+            cpu_realtime_period: None,
+            cpu_realtime_runtime: None,
+            cpu_shares: None,
+            cpuset_cpus: None,
+            memory: None,
+            memory_reservation: None,
+            memory_swap: None,
+            memory_swappiness: None,
+            volume_driver: None,
+            read_only_rootfs: None,
+            privileged: None,
+            domainname: None,
+            user: None,
+            health_check_interval: None,
+            health_check_timeout: None,
+            health_check_retries: None,
+            health_check_start_period: None,
+            health_check_start_interval: None,
+            working_dir: None,
+            network_disabled: None,
+            stop_signal: None,
+            stop_timeout: None,
+            auto_remove: None,
+            cgroupns_mode: None,
+            ipc_mode: None,
+            oom_score_adj: None,
+            userns_mode: None,
+            shm_size: None,
+            log_type: None,
+            blkio_weight: None,
+            pid_mode: None,
+            runtime: None,
+        }
+    }
+}
+
 impl<'c> QueryModel for Container<'c> {
     type Table = containers::table;
 
@@ -170,6 +221,8 @@ pub enum ContainerStatus {
     Stopped = 2,
     /// Up and running.
     Running = 3,
+    /// Referenced by a deployment, but the container request has not been received yet.
+    Missing = 4,
 }
 
 impl Display for ContainerStatus {
@@ -179,6 +232,7 @@ impl Display for ContainerStatus {
             ContainerStatus::Published => write!(f, "Published"),
             ContainerStatus::Stopped => write!(f, "Stopped"),
             ContainerStatus::Running => write!(f, "Running"),
+            ContainerStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -198,6 +252,7 @@ impl TryFrom<i32> for ContainerStatus {
             1 => Ok(ContainerStatus::Published),
             2 => Ok(ContainerStatus::Stopped),
             3 => Ok(ContainerStatus::Running),
+            4 => Ok(ContainerStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -388,34 +443,6 @@ impl ToSql<SmallInt, Sqlite> for CgroupnsMode {
     }
 }
 
-/// Missing image for a container
-#[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable)]
-#[diesel(table_name = crate::schema::containers::container_missing_images)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingImage {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`Image`] id
-    pub image_id: SqlUuid,
-}
-
-type ContainerMissingImageByImage<'a> = Eq<container_missing_images::image_id, &'a SqlUuid>;
-type ContainerMissingImageFilterByImage<'a> =
-    Filter<container_missing_images::table, ContainerMissingImageByImage<'a>>;
-
-impl ContainerMissingImage {
-    /// Returns the filter container_missing_image table by id.
-    pub fn by_image(image_id: &SqlUuid) -> ContainerMissingImageByImage<'_> {
-        container_missing_images::image_id.eq(image_id)
-    }
-
-    /// Returns the filtered container_missing_image table by id.
-    pub fn find_by_image(image_id: &SqlUuid) -> ContainerMissingImageFilterByImage<'_> {
-        container_missing_images::table.filter(Self::by_image(image_id))
-    }
-}
-
 /// Networks used by a container
 #[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::container_networks)]
@@ -429,48 +456,6 @@ pub struct ContainerNetwork {
     pub network_id: SqlUuid,
 }
 
-/// Missing image for a container
-#[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable)]
-#[diesel(table_name = crate::schema::containers::container_missing_networks)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingNetwork {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`Network`] id
-    pub network_id: SqlUuid,
-}
-
-type ContainerMissingNetworkByNetwork<'a> = Eq<container_missing_networks::network_id, &'a SqlUuid>;
-type ContainerMissingNetworkFilterByNetwork<'a> =
-    Filter<container_missing_networks::table, ContainerMissingNetworkByNetwork<'a>>;
-
-impl ContainerMissingNetwork {
-    /// Returns the filter container_missing_network table by id.
-    pub fn by_network(network_id: &SqlUuid) -> ContainerMissingNetworkByNetwork<'_> {
-        container_missing_networks::network_id.eq(network_id)
-    }
-
-    /// Returns the filtered container_missing_network table by id.
-    pub fn find_by_network(network_id: &SqlUuid) -> ContainerMissingNetworkFilterByNetwork<'_> {
-        container_missing_networks::table.filter(Self::by_network(network_id))
-    }
-}
-
-impl From<ContainerNetwork> for ContainerMissingNetwork {
-    fn from(
-        ContainerNetwork {
-            container_id,
-            network_id,
-        }: ContainerNetwork,
-    ) -> Self {
-        Self {
-            container_id,
-            network_id,
-        }
-    }
-}
-
 /// Volumes used by a container
 #[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::container_volumes)]
@@ -482,48 +467,6 @@ pub struct ContainerVolume {
     pub container_id: SqlUuid,
     /// [`Volume`] id
     pub volume_id: SqlUuid,
-}
-
-/// Missing image for a container
-#[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable)]
-#[diesel(table_name = crate::schema::containers::container_missing_volumes)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingVolume {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`Volume`] id
-    pub volume_id: SqlUuid,
-}
-
-type ContainerMissingVolumeByVolume<'a> = Eq<container_missing_volumes::volume_id, &'a SqlUuid>;
-type ContainerMissingVolumeFilterByVolume<'a> =
-    Filter<container_missing_volumes::table, ContainerMissingVolumeByVolume<'a>>;
-
-impl ContainerMissingVolume {
-    /// Returns the filter container_missing_volume table by id.
-    pub fn by_volume(volume_id: &SqlUuid) -> ContainerMissingVolumeByVolume<'_> {
-        container_missing_volumes::volume_id.eq(volume_id)
-    }
-
-    /// Returns the filtered container_missing_volume table by id.
-    pub fn find_by_volume(volume_id: &SqlUuid) -> ContainerMissingVolumeFilterByVolume<'_> {
-        container_missing_volumes::table.filter(Self::by_volume(volume_id))
-    }
-}
-
-impl From<ContainerVolume> for ContainerMissingVolume {
-    fn from(
-        ContainerVolume {
-            container_id,
-            volume_id,
-        }: ContainerVolume,
-    ) -> Self {
-        Self {
-            container_id,
-            volume_id,
-        }
-    }
 }
 
 /// Environment variables for a container
@@ -1020,55 +963,6 @@ pub struct ContainerDeviceMapping {
     pub device_mapping_id: SqlUuid,
 }
 
-/// Missing device mapping for a container
-#[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable)]
-#[diesel(table_name = crate::schema::containers::container_missing_device_mappings)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingDeviceMapping {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`DeviceMapping`] id
-    pub device_mapping_id: SqlUuid,
-}
-
-type ContainerMissingDeviceMappingByDeviceMapping<'a> =
-    Eq<container_missing_device_mappings::device_mapping_id, &'a SqlUuid>;
-type ContainerMissingDeviceMappingFilterByDeviceMapping<'a> = Filter<
-    container_missing_device_mappings::table,
-    ContainerMissingDeviceMappingByDeviceMapping<'a>,
->;
-
-impl ContainerMissingDeviceMapping {
-    /// Returns the filter container_missing_device_mapping table by id.
-    pub fn by_device_mapping(
-        device_mapping_id: &SqlUuid,
-    ) -> ContainerMissingDeviceMappingByDeviceMapping<'_> {
-        container_missing_device_mappings::device_mapping_id.eq(device_mapping_id)
-    }
-
-    /// Returns the filtered container_missing_device_mapping table by id.
-    pub fn find_by_device_mapping(
-        device_mapping_id: &SqlUuid,
-    ) -> ContainerMissingDeviceMappingFilterByDeviceMapping<'_> {
-        container_missing_device_mappings::table.filter(Self::by_device_mapping(device_mapping_id))
-    }
-}
-
-impl From<ContainerDeviceMapping> for ContainerMissingDeviceMapping {
-    fn from(
-        ContainerDeviceMapping {
-            container_id,
-            device_mapping_id,
-        }: ContainerDeviceMapping,
-    ) -> Self {
-        Self {
-            container_id,
-            device_mapping_id,
-        }
-    }
-}
-
 /// device request used by a container
 #[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::container_device_requests)]
@@ -1082,55 +976,6 @@ pub struct ContainerDeviceRequest {
     pub device_request_id: SqlUuid,
 }
 
-/// Missing device request for a container
-#[derive(Debug, Clone, Copy, Insertable, Queryable, Associations, Selectable)]
-#[diesel(table_name = crate::schema::containers::container_missing_device_requests)]
-#[diesel(belongs_to(Container<'_>))]
-#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
-pub struct ContainerMissingDeviceRequest {
-    /// [`Container`] id
-    pub container_id: SqlUuid,
-    /// [`DeviceRequest`] id
-    pub device_request_id: SqlUuid,
-}
-
-type ContainerMissingDeviceRequestByDeviceRequest<'a> =
-    Eq<container_missing_device_requests::device_request_id, &'a SqlUuid>;
-type ContainerMissingDeviceRequestFilterByDeviceRequest<'a> = Filter<
-    container_missing_device_requests::table,
-    ContainerMissingDeviceRequestByDeviceRequest<'a>,
->;
-
-impl ContainerMissingDeviceRequest {
-    /// Returns the filter container_missing_device_request table by id.
-    pub fn by_device_request(
-        device_request_id: &SqlUuid,
-    ) -> ContainerMissingDeviceRequestByDeviceRequest<'_> {
-        container_missing_device_requests::device_request_id.eq(device_request_id)
-    }
-
-    /// Returns the filtered container_missing_device_request table by id.
-    pub fn find_by_device_request(
-        device_request_id: &SqlUuid,
-    ) -> ContainerMissingDeviceRequestFilterByDeviceRequest<'_> {
-        container_missing_device_requests::table.filter(Self::by_device_request(device_request_id))
-    }
-}
-
-impl From<ContainerDeviceRequest> for ContainerMissingDeviceRequest {
-    fn from(
-        ContainerDeviceRequest {
-            container_id,
-            device_request_id,
-        }: ContainerDeviceRequest,
-    ) -> Self {
-        Self {
-            container_id,
-            device_request_id,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -1142,6 +987,7 @@ mod tests {
     #[case(ContainerStatus::Published)]
     #[case(ContainerStatus::Stopped)]
     #[case(ContainerStatus::Running)]
+    #[case(ContainerStatus::Missing)]
     fn should_convert_status(#[case] exp: ContainerStatus) {
         let val = i32::from(exp);
 

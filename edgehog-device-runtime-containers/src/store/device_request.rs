@@ -18,12 +18,12 @@
 
 use std::collections::HashMap;
 
-use diesel::{delete, insert_or_ignore_into};
+use diesel::dsl::exists;
+use diesel::{delete, insert_into, insert_or_ignore_into, select};
 use diesel::{prelude::*, update};
 use edgehog_store::conversions::SqlUuid;
 use edgehog_store::db::HandleError;
 use edgehog_store::models::QueryModel;
-use edgehog_store::models::containers::container::ContainerMissingDeviceRequest;
 use edgehog_store::models::containers::device_request::{
     DeviceRequest, DeviceRequestDeviceId, DeviceRequestOption,
 };
@@ -31,8 +31,8 @@ use edgehog_store::models::containers::device_request::{
     DeviceRequestCapability, DeviceRequestStatus,
 };
 use edgehog_store::schema::containers::{
-    container_device_requests, device_requests, device_requests_capabilities,
-    device_requests_device_ids, device_requests_options,
+    device_requests, device_requests_capabilities, device_requests_device_ids,
+    device_requests_options,
 };
 use tracing::{error, instrument};
 use uuid::Uuid;
@@ -143,38 +143,51 @@ impl StateStore {
 
         self.handle
             .for_write(move |writer| {
-                insert_or_ignore_into(device_requests::table)
-                    .values(&dr.device_request)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(device_requests_device_ids::table)
-                    .values(&device_ids)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(device_requests_capabilities::table)
-                    .values(&capabilities)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(device_requests_options::table)
-                    .values(&options)
-                    .execute(writer)?;
-
-                insert_or_ignore_into(container_device_requests::table)
-                    .values(ContainerMissingDeviceRequest::find_by_device_request(
-                        &dr.device_request.id,
-                    ))
-                    .execute(writer)?;
-
-                delete(ContainerMissingDeviceRequest::find_by_device_request(
-                    &dr.device_request.id,
-                ))
+                let modified = diesel::query_dsl::methods::FilterDsl::filter(
+                    insert_into(device_requests::table)
+                        .values(&dr.device_request)
+                        .on_conflict(device_requests::id)
+                        .do_update()
+                        .set(&dr.device_request),
+                    device_requests::status.eq(DeviceRequestStatus::Missing),
+                )
                 .execute(writer)?;
+
+                if modified > 0 {
+                    insert_or_ignore_into(device_requests_device_ids::table)
+                        .values(&device_ids)
+                        .execute(writer)?;
+
+                    insert_or_ignore_into(device_requests_capabilities::table)
+                        .values(&capabilities)
+                        .execute(writer)?;
+
+                    insert_or_ignore_into(device_requests_options::table)
+                        .values(&options)
+                        .execute(writer)?;
+                }
 
                 Ok(())
             })
             .await?;
 
         Ok(())
+    }
+
+    /// Returns `true` if the device request exists in the store with [`DeviceRequestStatus::Missing`].
+    #[instrument(skip(self))]
+    pub(crate) async fn is_device_request_missing(&self, device_request_id: Uuid) -> Result<bool> {
+        self.handle
+            .for_read(move |reader| {
+                select(exists(
+                    DeviceRequest::find_id(&SqlUuid::new(device_request_id))
+                        .filter(device_requests::status.eq(DeviceRequestStatus::Missing)),
+                ))
+                .get_result::<bool>(reader)
+                .map_err(HandleError::Query)
+            })
+            .await
+            .map_err(StoreError::Handle)
     }
 
     /// Updates the state of a device_request
@@ -186,9 +199,12 @@ impl StateStore {
     ) -> Result<()> {
         self.handle
             .for_write(move |writer| {
-                let updated = update(DeviceRequest::find_id(&SqlUuid::new(device_request_id)))
-                    .set(device_requests::status.eq(status))
-                    .execute(writer)?;
+                let updated = update(
+                    DeviceRequest::find_id(&SqlUuid::new(device_request_id))
+                        .filter(device_requests::status.ne(DeviceRequestStatus::Missing)),
+                )
+                .set(device_requests::status.eq(status))
+                .execute(writer)?;
 
                 HandleError::check_modified(updated, 1)?;
 
@@ -306,7 +322,8 @@ mod tests {
             .handle
             .for_read(move |reader| {
                 let id = SqlUuid::new(id);
-                let Some(device_request) = DeviceRequest::find_id(&id)
+                let Some(device_request) = DeviceRequest::query()
+                    .filter(device_requests::id.eq(id))
                     .first::<DeviceRequest>(reader)
                     .optional()?
                 else {

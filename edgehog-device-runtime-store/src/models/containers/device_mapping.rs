@@ -21,7 +21,7 @@
 use std::fmt::Display;
 
 use diesel::{
-    HasQuery, Insertable,
+    AsChangeset, HasQuery, Insertable,
     backend::Backend,
     deserialize::{FromSql, FromSqlRow},
     dsl::exists,
@@ -39,23 +39,37 @@ use crate::{
 };
 
 /// Container device mappings with cGroup permissions.
-#[derive(Debug, Clone, Insertable, HasQuery, PartialEq, Eq)]
+#[derive(Debug, Clone, Insertable, HasQuery, AsChangeset, PartialEq, Eq)]
 #[diesel(table_name = crate::schema::containers::device_mappings)]
 #[diesel(check_for_backend(diesel::sqlite::Sqlite))]
 #[diesel(treat_none_as_default_value = false)]
+#[diesel(treat_none_as_null = true)]
 pub struct DeviceMapping {
     /// Unique id received from Edgehog.
     pub id: SqlUuid,
     /// Status of the device mapping.
     pub status: DeviceMappingStatus,
-    /// Path on host for the device.
-    pub path_on_host: String,
-    /// Path in the container for the device.
-    pub path_in_container: String,
     /// Permissions on the device.
     ///
     /// For example 'mrw'.
     pub cgroup_permissions: Option<String>,
+    /// Path on host for the device.
+    pub path_on_host: Option<String>,
+    /// Path in the container for the device.
+    pub path_in_container: Option<String>,
+}
+
+impl DeviceMapping {
+    /// Creates a missing [`DeviceMapping`] placeholder with only its id and [`DeviceMappingStatus::Missing`].
+    pub fn missing(id: SqlUuid) -> Self {
+        Self {
+            id,
+            status: DeviceMappingStatus::Missing,
+            cgroup_permissions: None,
+            path_on_host: None,
+            path_in_container: None,
+        }
+    }
 }
 
 impl QueryModel for DeviceMapping {
@@ -81,6 +95,8 @@ pub enum DeviceMappingStatus {
     Received = 0,
     /// The device_mapping was acknowledged
     Published = 1,
+    /// Referenced by a container, but the device mapping request has not been received yet.
+    Missing = 2,
 }
 
 impl Display for DeviceMappingStatus {
@@ -88,6 +104,7 @@ impl Display for DeviceMappingStatus {
         match self {
             DeviceMappingStatus::Received => write!(f, "Received"),
             DeviceMappingStatus::Published => write!(f, "Published"),
+            DeviceMappingStatus::Missing => write!(f, "Missing"),
         }
     }
 }
@@ -105,6 +122,7 @@ impl TryFrom<i16> for DeviceMappingStatus {
         match value {
             0 => Ok(DeviceMappingStatus::Received),
             1 => Ok(DeviceMappingStatus::Published),
+            2 => Ok(DeviceMappingStatus::Missing),
             _ => Err(format!("unrecognized status value {value}")),
         }
     }
@@ -142,6 +160,7 @@ mod tests {
         let variants = [
             DeviceMappingStatus::Received,
             DeviceMappingStatus::Published,
+            DeviceMappingStatus::Missing,
         ];
 
         for exp in variants {
