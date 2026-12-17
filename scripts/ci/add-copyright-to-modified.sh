@@ -38,7 +38,6 @@ else
     base=$BASE_REF
     head=${HEAD_REF:-HEAD}
 fi
-
 git_file_names() {
     git diff --name-only "$base" "$head"
 }

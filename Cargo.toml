@@ -142,10 +142,7 @@ zbus = { version = "6.2.0", default-features = false }
 astarte-device-sdk = { workspace = true, features = ["derive"] }
 astarte-device-tls = { workspace = true, default-features = false, optional = true }
 async-compression = { workspace = true, features = ["gzip", "tokio"], optional = true }
-async-tar = { workspace = true, default-features = false, features = [
-  "runtime-tokio",
-  "xattr",
-], optional = true }
+async-tar = { workspace = true, default-features = false, features = ["runtime-tokio", "xattr"], optional = true }
 aws-lc-rs.workspace = true
 bytes = { workspace = true, optional = true }
 cfg-if.workspace = true
@@ -210,6 +207,7 @@ tokio-stream = { workspace = true, features = ["net"] }
 rustc_version.workspace = true
 
 [target."cfg(unix)".dependencies]
+dirs = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -225,6 +223,9 @@ workspace = true
 default-features = false
 features = ["tokio-multithread", "tracing", "object-manager", "proxy"]
 optional = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, default-features = false, features = ["p2p"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"], optional = true }
@@ -272,12 +273,12 @@ file-transfer = [
   "dep:windows-sys",
 ]
 # Enable the forwarder service
-forwarder = [
-  "dep:displaydoc",
-  "dep:edgehog-forwarder",
-]
+forwarder = ["dep:displaydoc", "dep:edgehog-forwarder"]
 # Enable connecting to astarte through the Message Hub
-message-hub = ["astarte-device-sdk/message-hub"]
+message-hub = [
+  "astarte-device-sdk/message-hub",
+  "dep:displaydoc",
+]
 # Preferred, use the platform certificate and TLS verifier.
 platform-verifier = [
   "astarte-device-tls?/platform-verifier",
@@ -307,10 +308,7 @@ webpki-roots = [
 # Enable the wifi scanning telemetry
 wifiscanner = ["dep:wifiscanner"]
 # Enable the communication with DBUS
-zbus = [
-  "dep:astarte-device-tls",
-  "dep:zbus",
-]
+zbus = ["dep:zbus", "dep:astarte-device-tls"]
 
 [profile.release-optimised]
 inherits = "release"

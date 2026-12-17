@@ -28,9 +28,6 @@ runs:
     - name: Install Linux (Ubuntu) system dependencies
       if: ${{ startsWith(inputs.for-image, 'ubuntu-') }}
       shell: bash
-      env:
-        PB_REL: https://github.com/protocolbuffers/protobuf/releases
-        PB_VERSION: 35.1
       run: |
         sudo apt-get update
         sudo apt-get install -y libsqlite3-dev libudev-dev libsystemd-dev upower
