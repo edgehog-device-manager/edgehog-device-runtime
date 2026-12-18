@@ -31,6 +31,7 @@ use crate::{
     Client as Docker,
     error::DockerError,
     properties::{Client, PropertyError},
+    service::{image_policy::ImagePolicyService, sigstore::SignatureError},
     store::{StateStore, StoreError},
 };
 
@@ -84,6 +85,23 @@ pub enum ResourceError {
         /// Reason why the resource was failed
         ctx: &'static str,
     },
+    /// image {reference} with id {id} rejected by policy
+    ImageRejected {
+        /// Id of the image resource
+        id: Uuid,
+        /// Reference of the rejected image
+        reference: String,
+    },
+    /// signature verification failed for image {reference} with id {id}
+    SignatureVerificationFailed {
+        /// Id of the image resource
+        id: Uuid,
+        /// Reference of the image
+        reference: String,
+        /// Underlying signature verification failure
+        #[source]
+        source: Box<SignatureError>,
+    },
 }
 
 impl ResourceError {
@@ -103,6 +121,7 @@ pub(crate) struct Context<'a, D> {
     pub(crate) device: &'a mut D,
     pub(crate) client: &'a Docker,
     pub(crate) store_dir: &'a std::path::Path,
+    pub(crate) policies: &'a ImagePolicyService,
 }
 
 /// State of the object for the request.
@@ -255,6 +274,7 @@ where
             device: ctx.device,
             client: ctx.client,
             store_dir: ctx.store_dir,
+            policies: ctx.policies,
         })
         .await?;
 

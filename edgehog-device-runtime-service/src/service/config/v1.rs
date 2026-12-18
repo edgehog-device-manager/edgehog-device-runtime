@@ -386,7 +386,9 @@ fn convert_containers(value: proto::ContainerConfig) -> ContainersConfig {
         enabled,
         required,
         max_retries: max_retries.map(|r| usize::try_from(r).unwrap_or(usize::MAX)),
+        truststore: None,
         housekeeping: None,
+        policies: None,
     }
 }
 

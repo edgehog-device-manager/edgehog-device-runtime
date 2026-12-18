@@ -13,11 +13,15 @@ endpoint = "http://[::1]:50051/"
 enabled = true
 required = true
 max_retries = 3
+truststore = "/etc/edgehog/containers-ca.pem"
 
 [containers.housekeeping]
 enabled = true
 interval_secs = 1800
 storage_reserved = 25
+
+[containers.policies]
+default = "Reject"
 
 [service]
 enabled = true

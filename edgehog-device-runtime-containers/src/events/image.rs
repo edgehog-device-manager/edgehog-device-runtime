@@ -97,19 +97,28 @@ impl From<ImageEventStatus> for AstarteData {
 }
 
 #[cfg(test)]
-mod tests {
-    use astarte_device_sdk::aggregate::AstarteObject;
+pub(crate) mod tests {
     use astarte_device_sdk::pairing::api::PairingApi;
     use astarte_device_sdk::store::SqliteStore;
     use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
     use astarte_test_utils::with_insta;
-    use mockall::predicate;
     use rstest::Context;
     use uuid::Uuid;
 
+    use crate::events::tests::{expect_event_send, expect_event_status};
+
     use super::*;
+
+    pub(crate) fn expect_image_event(
+        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        seq: &mut Sequence,
+        id: &Uuid,
+        status: ImageEventStatus,
+    ) {
+        expect_event_status::<ImageEvent>(client, seq, id, status);
+    }
 
     #[tokio::test]
     async fn should_send_event() {
@@ -117,28 +126,9 @@ mod tests {
         let mut seq = Sequence::new();
 
         let id = Uuid::new_v4();
-
-        let exp_p = format!("/{id}");
-        client
-            .expect_send_object_with_timestamp()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.ImageEvent"),
-                predicate::eq(exp_p),
-                predicate::eq(AstarteObject::from_iter([
-                    ("status".to_string(), AstarteData::from("Pull")),
-                    ("message".to_string(), AstarteData::from("")),
-                    (
-                        "addInfo".to_string(),
-                        AstarteData::from(Vec::<String>::new()),
-                    ),
-                ])),
-                predicate::always(),
-            )
-            .returning(|_, _, _, _| Ok(()));
-
         let event = ImageEvent::with_message(ImageEventStatus::Pull, "");
+
+        expect_event_send(&mut client, &mut seq, &id, event.clone());
 
         event.send(&id, &mut client).await;
     }
