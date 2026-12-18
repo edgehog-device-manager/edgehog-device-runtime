@@ -39,6 +39,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
 uuid.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

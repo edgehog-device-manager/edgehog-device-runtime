@@ -389,7 +389,6 @@ pub(crate) mod tests {
             .iter()
             .flat_map(|i| i.iter().map(|id| id.to_string()))
             .collect();
-
         let file_bind_ids = container
             .file_bind_ids
             .iter()

@@ -44,7 +44,6 @@ use edgehog_store::models::containers::container::{
     ContainerBlkioWeightDevice, ContainerPortBindData, ContainerRestartPolicy, ContainerUlimit,
 };
 use edgehog_store::models::containers::device_mapping::DeviceMapping as StoreDeviceMapping;
-
 use eyre::Context;
 use futures::StreamExt;
 use tracing::{debug, info, instrument, trace, warn};

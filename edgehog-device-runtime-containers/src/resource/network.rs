@@ -19,6 +19,7 @@
 use edgehog_store::models::containers::network::NetworkStatus;
 use tracing::instrument;
 
+use crate::properties::network::AvailableNetworkStatus;
 use crate::{
     events::{
         DatastreamEvent,
@@ -47,7 +48,7 @@ where
 {
     async fn publish(ctx: &mut Context<'_, D>) -> Result<()> {
         AvailableNetwork::new(&ctx.id)
-            .send(ctx.device, false)
+            .send_status(ctx.device, AvailableNetworkStatus::Received)
             .await?;
 
         ctx.store
@@ -87,24 +88,25 @@ where
             return Ok(None);
         };
 
-        let created = resource
+        if let Some(net_inspect) = resource
             .network
             .inspect(ctx.client)
             .await
             .map_err(ResourceError::docker)?
-            .is_some();
+        {
+            AvailableNetwork::with_inspect(&ctx.id, net_inspect)
+                .send(ctx.device, AvailableNetworkStatus::Present)
+                .await?;
 
-        AvailableNetwork::new(&ctx.id)
-            .send(ctx.device, created)
-            .await?;
-
-        if created {
             ctx.store
                 .update_network_local_id(ctx.id, resource.network.id.id.clone())
                 .await?;
 
             Ok(Some((State::Existing, resource)))
         } else {
+            AvailableNetwork::new(&ctx.id)
+                .send_status(ctx.device, AvailableNetworkStatus::Missing)
+                .await?;
             Ok(Some((State::Missing, resource)))
         }
     }
@@ -117,23 +119,30 @@ where
     }
 
     async fn create(&mut self, ctx: &mut Context<'_, D>) -> Result<()> {
-        self.network
+        let res = self
+            .network
             .create(ctx.client)
             .await
-            .map_err(ResourceError::docker)?;
+            .map_err(ResourceError::docker);
 
-        ctx.store
-            .update_network_local_id(ctx.id, self.network.id.id.clone())
-            .await?;
+        if let Err(_error) = Self::handle_error(ctx, res).await {
+            // I put it here instead of inside on_error because on_error does not return a Result and send_status might fail.
+            AvailableNetwork::new(&ctx.id)
+                .send_status(ctx.device, AvailableNetworkStatus::Error)
+                .await?;
+        } else {
+            ctx.store
+                .update_network_local_id(ctx.id, self.network.id.id.clone())
+                .await?;
 
-        AvailableNetwork::new(&ctx.id)
-            .send(ctx.device, true)
-            .await?;
+            AvailableNetwork::new(&ctx.id)
+                .send(ctx.device, AvailableNetworkStatus::Present)
+                .await?;
 
-        ctx.store
-            .update_network_status(ctx.id, NetworkStatus::Created)
-            .await?;
-
+            ctx.store
+                .update_network_status(ctx.id, NetworkStatus::Created)
+                .await?;
+        }
         Ok(())
     }
 
