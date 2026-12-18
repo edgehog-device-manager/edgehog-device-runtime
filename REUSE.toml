@@ -43,3 +43,9 @@ path = ["./edgehog-device-forwarder-proto/src/proto.rs"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 SECO Mind Srl"
 SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = ["assets/ota/de.pengutronix.rauc.Installer.xml"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Pengutronix e.K."
+SPDX-License-Identifier = "CC0-1.0"
