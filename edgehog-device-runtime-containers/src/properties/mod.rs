@@ -148,16 +148,13 @@ pub(crate) trait AvailableProp {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use mockall::predicate;
 
     use super::*;
 
     pub(crate) fn expect_send_field<T>(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
         id: &Uuid,
@@ -179,7 +176,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_unset_field(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
         id: &Uuid,
@@ -197,7 +194,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_send_opt_field<T>(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
         id: &Uuid,

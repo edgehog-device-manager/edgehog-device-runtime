@@ -19,7 +19,7 @@
 //! Container and volume storage stats.
 
 use astarte_device_sdk::IntoAstarteObject;
-use astarte_device_sdk::chrono::{DateTime, Utc};
+use astarte_device_sdk::Timestamp;
 
 use super::Metric;
 
@@ -28,7 +28,7 @@ use super::Metric;
 pub(crate) struct VolumeUsage {
     driver: String,
     mountpoint: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     usage_data_size: i64,
     usage_data_ref_count: i64,
 }
@@ -44,7 +44,10 @@ impl From<bollard::models::Volume> for VolumeUsage {
         Self {
             driver: value.driver,
             mountpoint: value.mountpoint,
-            created_at: value.created_at.unwrap_or(DateTime::UNIX_EPOCH),
+            created_at: value
+                .created_at
+                .and_then(super::bollard_date_to_timestamp)
+                .unwrap_or(Timestamp::UNIX_EPOCH),
             usage_data_size: usage_data.size,
             usage_data_ref_count: usage_data.ref_count,
         }
@@ -53,11 +56,7 @@ impl From<bollard::models::Volume> for VolumeUsage {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::{
-        AstarteData, aggregate::AstarteObject, chrono::TimeZone, store::SqliteStore,
-        transport::mqtt::Mqtt,
-    };
+    use astarte_device_sdk::{AstarteData, aggregate::AstarteObject};
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
     use pretty_assertions::assert_eq;
@@ -67,11 +66,12 @@ mod tests {
 
     #[test]
     fn should_convert_from_bollard() {
-        let created_at_time = Utc.with_ymd_and_hms(2025, 8, 27, 12, 0, 0).unwrap();
+        let bollard_created_at = "2025-08-27T12:00:00Z".parse().unwrap();
+        let created_at_time: Timestamp = "2025-08-27T12:00:00Z".parse().unwrap();
         let bollard_volume_full = bollard::models::Volume {
             driver: "local".to_string(),
             mountpoint: "/var/lib/docker/volumes/my-vol/_data".to_string(),
-            created_at: Some(created_at_time),
+            created_at: Some(bollard_created_at),
             usage_data: Some(bollard::models::VolumeUsageData {
                 size: 4096,
                 ref_count: 3,
@@ -101,7 +101,7 @@ mod tests {
         let expected_volume_usage_none = VolumeUsage {
             driver: "overlay2".to_string(),
             mountpoint: "/var/lib/docker/volumes/another-vol/_data".to_string(),
-            created_at: DateTime::UNIX_EPOCH,
+            created_at: Timestamp::UNIX_EPOCH,
             usage_data_size: 0,
             usage_data_ref_count: 0,
         };
@@ -112,10 +112,10 @@ mod tests {
 
     #[tokio::test]
     async fn should_send_stats() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let id = Uuid::new_v4();
-        let timestamp = Utc::now();
-        let created_at_time = Utc.with_ymd_and_hms(2025, 8, 27, 12, 30, 0).unwrap();
+        let timestamp = Timestamp::now();
+        let created_at_time: Timestamp = "2025-08-27T12:30:00Z".parse().unwrap();
 
         let volume_stat = VolumeUsage {
             driver: "local".to_string(),

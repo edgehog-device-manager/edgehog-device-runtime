@@ -20,7 +20,7 @@
 
 use std::fmt::Display;
 
-use astarte_device_sdk::chrono::Utc;
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::{AstarteData, Client, IntoAstarteObject};
 use eyre::Context;
 use tracing::{debug, error, instrument};
@@ -373,7 +373,7 @@ impl CellularConnectionStatusTelemetry {
                     INTERFACE,
                     &format!("/{device_id}"),
                     status,
-                    Utc::now(),
+                    Timestamp::now(),
                 )
                 .await;
             } else {

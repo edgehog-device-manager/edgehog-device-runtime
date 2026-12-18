@@ -18,8 +18,8 @@
 
 //! Send events to Astarte
 
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::chrono::{DateTime, Utc};
 use astarte_device_sdk::types::TypeError;
 use astarte_device_sdk::{Client, astarte_device_error};
 use bollard::models::EventMessageTypeEnum;
@@ -83,7 +83,7 @@ pub(crate) trait DatastreamEvent:
     }
 
     #[instrument(skip_all, fields(%id))]
-    async fn send_with_timestamp<D>(self, id: &Uuid, device: &mut D, ts: Option<DateTime<Utc>>)
+    async fn send_with_timestamp<D>(self, id: &Uuid, device: &mut D, ts: Option<Timestamp>)
     where
         D: Client + Sync + 'static,
     {
@@ -96,7 +96,7 @@ pub(crate) trait DatastreamEvent:
             }
         };
 
-        let ts = ts.unwrap_or_else(Utc::now);
+        let ts = ts.unwrap_or_else(Timestamp::now);
 
         let res = device
             .send_object_with_timestamp(Self::INTERFACE, &format!("/{id}"), data, ts)

@@ -20,8 +20,8 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::chrono::Utc;
 use astarte_device_sdk::{Client, IntoAstarteObject};
 use eyre::Context;
 use tokio::sync::mpsc;
@@ -92,6 +92,7 @@ impl OtaHandler {
         cancel: CancellationToken,
         client: C,
         opts: &DeviceRuntimeOptions,
+        tls: rustls::ClientConfig,
     ) -> eyre::Result<Self>
     where
         C: Client + Send + Sync + 'static,
@@ -124,6 +125,7 @@ impl OtaHandler {
             download_dir,
             publisher_tx.clone(),
             flag.clone(),
+            tls,
         );
 
         tasks.spawn(publisher.run(publisher_rx, cancel.clone()));
@@ -337,7 +339,7 @@ impl<C> OtaPublisher<C> {
                 "io.edgehog.devicemanager.OTAEvent",
                 "/event",
                 data,
-                Utc::now(),
+                Timestamp::now(),
             )
             .await
             .map_err(|error| {

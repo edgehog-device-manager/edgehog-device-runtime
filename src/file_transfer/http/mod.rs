@@ -49,9 +49,8 @@ pub(crate) struct FtHttpClient {
 }
 
 impl FtHttpClient {
-    pub(crate) fn create() -> eyre::Result<Self> {
-        let client = default_http_client_builder()
-            .wrap_err("failed to build TLS config")?
+    pub(crate) fn create(tls: rustls::ClientConfig) -> eyre::Result<Self> {
+        let client = default_http_client_builder(tls)
             .build()
             .wrap_err("failed to build HTTP client")?;
 
@@ -371,7 +370,7 @@ mod tests {
             })
             .await;
 
-        let client = FtHttpClient::create().unwrap();
+        let client = FtHttpClient::create(astarte_device_tls::config().unwrap()).unwrap();
         let mut response = client
             .download(
                 &file_url,
@@ -401,7 +400,7 @@ mod tests {
         let binary_content = [2u8; 8192];
         let binary_size = u64::try_from(binary_content.len()).unwrap();
 
-        let client = FtHttpClient::create().unwrap();
+        let client = FtHttpClient::create(astarte_device_tls::config().unwrap()).unwrap();
         // Mocking a different range
         let range_mock = server
             .mock_async(|when, then| {
@@ -448,7 +447,7 @@ mod tests {
             })
             .await;
 
-        let client = FtHttpClient::create().unwrap();
+        let client = FtHttpClient::create(astarte_device_tls::config().unwrap()).unwrap();
         let mut response = client
             .download(&file_url, HeaderMap::new(), 0, Some(binary_size))
             .await
@@ -525,7 +524,7 @@ mod tests {
 
         let body_stream: tokio_stream::Once<eyre::Result<_>> = once(Ok(binary_content));
 
-        let client = FtHttpClient::create().unwrap();
+        let client = FtHttpClient::create(astarte_device_tls::config().unwrap()).unwrap();
         client
             .upload_sized(
                 &file_url,
@@ -564,7 +563,7 @@ mod tests {
         let body_stream: tokio_stream::Iter<_> =
             tokio_stream::iter(iter::repeat_n(CHUNK, needed_chunks).map(eyre::Ok));
 
-        let client = FtHttpClient::create().unwrap();
+        let client = FtHttpClient::create(astarte_device_tls::config().unwrap()).unwrap();
         client
             .upload_sized(
                 &file_url,

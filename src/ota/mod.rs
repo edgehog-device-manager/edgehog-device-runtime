@@ -335,6 +335,7 @@ where
     pub ota_status: OtaStatus,
     pub flag: OtaInProgress,
     pub publisher_tx: mpsc::Sender<OtaStatus>,
+    pub tls: rustls::ClientConfig,
 }
 
 impl<T, U> Actor for Ota<T, U>
@@ -393,6 +394,7 @@ where
         download_file_path: PathBuf,
         tx_publisher: mpsc::Sender<OtaStatus>,
         flag: OtaInProgress,
+        tls: rustls::ClientConfig,
     ) -> Self {
         Ota {
             system_update,
@@ -402,6 +404,7 @@ where
             ota_status: OtaStatus::Idle,
             flag,
             publisher_tx: tx_publisher,
+            tls,
         }
     }
 
@@ -443,7 +446,7 @@ where
         ota_path: &Path,
         ota_file: &str,
     ) -> Result<String, OtaError> {
-        let client = create_http_client(req)?;
+        let client = create_http_client(req, self.tls.clone())?;
 
         for i in 1..=5 {
             debug!(time = i, "downloading ota image");
@@ -875,7 +878,7 @@ where
 }
 
 /// Create the http client
-fn create_http_client(req: &OtaId) -> Result<reqwest::Client, OtaError> {
+fn create_http_client(req: &OtaId, tls: rustls::ClientConfig) -> Result<reqwest::Client, OtaError> {
     let mut headers = HeaderMap::new();
     let name = HeaderName::from_static("x-edgehog-ota-id");
     match HeaderValue::try_from(req.uuid.to_string()) {
@@ -886,12 +889,7 @@ fn create_http_client(req: &OtaId) -> Result<reqwest::Client, OtaError> {
             error!(%error, "couldn't set ota-id HTTP header value")
         }
     };
-    let client = default_http_client_builder()
-        .map_err(|error| {
-            error!(%error, "couldn't setup TLS configuration");
-
-            OtaError::Internal("couldn't setup TLS configuration")
-        })?
+    let client = default_http_client_builder(tls)
         .default_headers(headers)
         .build()
         .map_err(|error| {
@@ -1056,6 +1054,7 @@ mod tests {
                 publisher_tx,
                 flag: OtaInProgress::default(),
                 config: OtaArgs::default(),
+                tls: astarte_device_tls::config().unwrap(),
             }
         }
 
@@ -1075,6 +1074,7 @@ mod tests {
                 publisher_tx,
                 flag: OtaInProgress::default(),
                 config: OtaArgs::default(),
+                tls: astarte_device_tls::config().unwrap(),
             };
 
             (mock, dir)
@@ -2551,7 +2551,7 @@ mod tests {
             url,
         };
 
-        let client = create_http_client(&req).unwrap();
+        let client = create_http_client(&req, astarte_device_tls::config().unwrap()).unwrap();
         let result = wget(&client, &req, &ota_file, &ota_status_publisher).await;
 
         hello_mock.assert_async().await;
@@ -2583,7 +2583,7 @@ mod tests {
         };
 
         let (ota_status_publisher, _) = mpsc::channel(1);
-        let client = create_http_client(&req).unwrap();
+        let client = create_http_client(&req, astarte_device_tls::config().unwrap()).unwrap();
 
         let result = wget(&client, &req, &ota_file, &ota_status_publisher).await;
 
@@ -2613,7 +2613,7 @@ mod tests {
             uuid: Uuid::new_v4(),
         };
 
-        let client = create_http_client(&req).unwrap();
+        let client = create_http_client(&req, astarte_device_tls::config().unwrap()).unwrap();
 
         let result = wget(&client, &req, &ota_file, &ota_status_publisher).await;
 
@@ -2649,7 +2649,7 @@ mod tests {
             url: ota_url,
         };
 
-        let client = create_http_client(&req).unwrap();
+        let client = create_http_client(&req, astarte_device_tls::config().unwrap()).unwrap();
         let result = wget(&client, &req, &ota_file, &ota_status_publisher).await;
         mock_ota_file_request.assert_async().await;
 

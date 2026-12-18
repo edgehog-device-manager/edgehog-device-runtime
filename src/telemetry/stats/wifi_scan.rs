@@ -16,7 +16,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use astarte_device_sdk::chrono::Utc;
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::{Client, IntoAstarteObject};
 use eyre::{Context, Report};
 use tracing::error;
@@ -98,16 +98,13 @@ impl TelemetryTask for WifiScan {
         C: Client + Send,
     {
         for scan in WifiScanResult::read().await {
-            send_object_with_timestamp(client, INTERFACE, "/ap", scan, Utc::now()).await;
+            send_object_with_timestamp(client, INTERFACE, "/ap", scan, Timestamp::now()).await;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
 
@@ -115,7 +112,7 @@ mod tests {
 
     #[tokio::test]
     async fn wifi_scan_test() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
         client
             .expect_send_object_with_timestamp()

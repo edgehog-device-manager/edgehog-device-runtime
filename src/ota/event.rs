@@ -104,8 +104,8 @@ mod tests {
 
     use crate::controller::event::RuntimeEvent;
 
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
     use astarte_device_sdk::{DeviceEvent, Value};
 
     #[test]
@@ -125,7 +125,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -153,7 +153,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();
@@ -181,7 +181,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();
@@ -206,7 +206,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();

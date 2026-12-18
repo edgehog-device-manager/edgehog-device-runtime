@@ -108,9 +108,6 @@ impl From<SecretRefStatus> for AstarteData {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use astarte_test_utils::with_insta;
     use mockall::predicate;
@@ -122,7 +119,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn expect_available_secret_ref_send_status(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
         status: SecretRefStatus,
@@ -131,7 +128,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_available_secret_ref_unset(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
     ) {
@@ -162,7 +159,7 @@ pub(crate) mod tests {
 
         let secret_ref = AvailableSecretRef::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -185,7 +182,7 @@ pub(crate) mod tests {
 
         let secret_ref = AvailableSecretRef::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client

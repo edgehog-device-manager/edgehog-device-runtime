@@ -106,9 +106,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use edgehog_store::db;
     use mockall::Sequence;
@@ -128,7 +125,7 @@ mod tests {
     async fn should_publish() {
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         let db_file = tempdir.path().join("state.db");
@@ -157,7 +154,7 @@ mod tests {
     async fn should_unset() {
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         let db_file = tempdir.path().join("state.db");
@@ -186,7 +183,7 @@ mod tests {
     async fn should_check_present() {
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let db_file = tempdir.path().join("state.db");
         let handle = db::Handle::open(&db_file).await.unwrap();
@@ -212,7 +209,7 @@ mod tests {
     async fn should_err_check_missing() {
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         let db_file = tempdir.path().join("state.db");
@@ -246,7 +243,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         let db_file = tempdir.path().join("state.db");
@@ -292,7 +289,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let db_file = tempdir.path().join("state.db");
         let handle = db::Handle::open(&db_file).await.unwrap();

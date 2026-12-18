@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use astarte_device_sdk::client::ClientConnection;
+use astarte_device_sdk::Client;
 use eyre::{Context, OptionExt, eyre};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -165,12 +165,16 @@ async fn spawn_runtime(
     cancel: CancellationToken,
 ) -> eyre::Result<()> {
     let store = connect_store(&options.store_directory).await?;
+    let tls = astarte_device_tls::config().wrap_err("couldn't configure TLS")?;
 
     match &options.astarte_library {
         AstarteOptions::Sdk(device_options) => {
-            let mut client = device_options.connect(tasks, store, &options).await?;
+            let client = device_options
+                .connect(tasks, store, &options, tls.clone())
+                .await?;
 
-            let mut runtime = Runtime::new(tasks, options, client.clone(), cancel.clone()).await?;
+            let mut runtime =
+                Runtime::new(tasks, options, client.clone(), cancel.clone(), &tls).await?;
 
             tasks.spawn(async move {
                 runtime
@@ -194,9 +198,12 @@ async fn spawn_runtime(
         }
         #[cfg(feature = "message-hub")]
         AstarteOptions::MessageHub(msghub_options) => {
-            let mut client = msghub_options.connect(tasks, store, &options).await?;
+            let client = msghub_options
+                .connect(tasks, store, &options, tls.clone())
+                .await?;
 
-            let mut runtime = Runtime::new(tasks, options, client.clone(), cancel.clone()).await?;
+            let mut runtime =
+                Runtime::new(tasks, options, client.clone(), cancel.clone(), &tls).await?;
 
             tasks.spawn(async move {
                 runtime

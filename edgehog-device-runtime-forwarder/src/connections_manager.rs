@@ -93,17 +93,19 @@ pub struct ConnectionsManager {
     pub(crate) url: Url,
     /// Flag to indicate if TLS should be enabled.
     pub(crate) secure: bool,
+    /// Shared TLS client configuration.
+    pub(crate) tls: Arc<rustls::ClientConfig>,
 }
 
 impl ConnectionsManager {
     /// Establish a new WebSocket connection between the device and Edgehog.
-    #[instrument]
-    pub async fn connect(url: Url, secure: bool) -> Result<Self, Error> {
+    #[instrument(skip(tls))]
+    pub async fn connect(url: Url, secure: bool, tls: rustls::ClientConfig) -> Result<Self, Error> {
+        let tls = Arc::new(tls);
+
         // compute the TLS connector information or use a plain ws connection
         let connector = if secure {
-            let tls = astarte_device_tls::config()?;
-
-            Connector::Rustls(Arc::new(tls))
+            Connector::Rustls(Arc::clone(&tls))
         } else {
             Connector::Plain
         };
@@ -116,7 +118,7 @@ impl ConnectionsManager {
         // for sharing a remote terminal over a WebSocket interface.
         let (tx_ws, rx_ws) = channel(CHANNEL_SIZE);
 
-        let connections = Connections::new(tx_ws);
+        let connections = Connections::new(tx_ws, Arc::clone(&tls));
 
         Ok(Self {
             connections,
@@ -124,6 +126,7 @@ impl ConnectionsManager {
             rx_ws,
             url,
             secure,
+            tls,
         })
     }
 
@@ -375,9 +378,7 @@ impl ConnectionsManager {
         debug!("trying to reconnect");
 
         let connector = if self.secure {
-            let tls = astarte_device_tls::config()?;
-
-            Connector::Rustls(Arc::new(tls))
+            Connector::Rustls(Arc::clone(&self.tls))
         } else {
             Connector::Plain
         };

@@ -969,9 +969,6 @@ mod tests {
     use std::collections::HashMap;
 
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk::{AstarteData, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
@@ -1053,10 +1050,10 @@ mod tests {
     async fn mock_service(
         tempdir: &TempDir,
         client: Docker,
-        device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: MockDeviceClient,
     ) -> (
-        Service<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        ServiceHandle<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
+        Service<MockDeviceClient>,
+        ServiceHandle<MockDeviceClient>,
         mpsc::Receiver<ContainerEvent>,
     ) {
         let db_file = tempdir.path().join("state.db");
@@ -1077,7 +1074,7 @@ mod tests {
         id: Uuid,
         reference: &str,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         device
@@ -1175,7 +1172,7 @@ mod tests {
     fn expect_volume(
         id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let endpoint = format!("/{id}/created");
@@ -1234,7 +1231,7 @@ mod tests {
     fn expect_network(
         id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let endpoint = format!("/{id}/created");
@@ -1274,7 +1271,7 @@ mod tests {
         file_bind: &CreateFileBind,
         env_file: &CreateEnvFile,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
     ) {
         device
             .expect_set_property()
@@ -1324,7 +1321,7 @@ mod tests {
     fn expect_container(
         id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let prop = AvailableContainer::new(&id);
@@ -1348,14 +1345,14 @@ mod tests {
         let image = create_image_req(deployment_id);
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(
             image.id.0,
@@ -1394,14 +1391,14 @@ mod tests {
         let volume = create_volume_req(deployment_id);
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_volume(volume.id.0, &mut seq, &mut device, &mut client);
 
@@ -1450,14 +1447,14 @@ mod tests {
         let network = create_network_req(deployment_id);
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_network(network.id.0, &mut seq, &mut device, &mut client);
 
@@ -1520,14 +1517,14 @@ mod tests {
         let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret.id.0);
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(
             image.id.0,
@@ -1693,14 +1690,14 @@ mod tests {
         secret_ref.gid = None;
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(
             image.id.0,
@@ -2321,14 +2318,14 @@ mod tests {
         secret_ref.gid = None;
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(
             image.id.0,
@@ -2760,14 +2757,14 @@ mod tests {
         }
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         device
             .expect_send_object_with_timestamp()
@@ -2980,14 +2977,14 @@ mod tests {
         let missing_container_id = crate::requests::ReqUuid(Uuid::new_v4());
 
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         // Container 1 is published (its child resources are all Missing)
         let container_prop = AvailableContainer::new(&container_1.id);
@@ -3160,7 +3157,7 @@ mod tests {
         );
 
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         // Cloned device for ServiceHandle: receives VolumeEvent::Error from persist_volume_request
@@ -3170,7 +3167,7 @@ mod tests {
             .once()
             .in_sequence(&mut seq)
             .returning(move || {
-                let mut handle_device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+                let mut handle_device = MockDeviceClient::new();
                 handle_device
                     .expect_send_object_with_timestamp()
                     .once()
@@ -3270,14 +3267,14 @@ mod tests {
         let network_options = create_network_options_req(deployment_id, container_id, network_id);
 
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         // 1. NetworkOptions published
         device
@@ -3403,14 +3400,14 @@ mod tests {
         let secret_ref = create_secret_ref_req(container_id, deployment_id, secret_id);
 
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         // 1. SecretRef published (Received only, since Secret is Missing)
         expect_available_secret_ref_send_status(
@@ -3553,14 +3550,14 @@ mod tests {
         let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret_id);
 
         let client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         // 1. Container published (image + secret are Missing -> Received only)
         expect_available_container_send(

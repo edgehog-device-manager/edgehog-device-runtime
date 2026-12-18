@@ -93,9 +93,6 @@ impl SystemInfo {
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::AstarteData;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
 
     use super::*;
@@ -120,7 +117,7 @@ mod tests {
             part_number: Some("part".to_string()),
         };
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
         client
             .expect_set_property()

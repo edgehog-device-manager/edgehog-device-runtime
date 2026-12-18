@@ -423,25 +423,29 @@ impl HttpRequest {
         self.host.as_deref().unwrap_or("127.0.0.1")
     }
 
-    pub(crate) fn tls(&self) -> Result<rustls::ClientConfig, ProtocolError> {
-        let tls = if self.insecure_tls_config {
-            astarte_device_tls::insecure::insecure()
+    pub(crate) fn tls(
+        &self,
+        default_tls: &rustls::ClientConfig,
+    ) -> Result<rustls::ClientConfig, ProtocolError> {
+        if self.insecure_tls_config {
+            astarte_device_tls::insecure::insecure().map_err(|error| {
+                error!(%error, "couldn't configure TLS");
+
+                ProtocolError::ReqBuild(", configure TLS")
+            })
         } else {
-            astarte_device_tls::config()
-        };
-
-        tls.map_err(|error| {
-            error!(%error, "couldn't configure TLS");
-
-            ProtocolError::ReqBuild(", configure TLS")
-        })
+            Ok(default_tls.clone())
+        }
     }
 
     /// Create a [`RequestBuilder`](reqwest::RequestBuilder) from an HTTP request message.
-    pub(crate) fn request_builder(self) -> Result<reqwest::RequestBuilder, ProtocolError> {
+    pub(crate) fn request_builder(
+        self,
+        default_tls: &rustls::ClientConfig,
+    ) -> Result<reqwest::RequestBuilder, ProtocolError> {
         let url = self.url()?;
 
-        let tls = self.tls()?;
+        let tls = self.tls(default_tls)?;
 
         let http_builder = reqwest::Client::builder()
             .gzip(true)

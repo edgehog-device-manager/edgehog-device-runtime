@@ -453,9 +453,6 @@ fn default_docker_root_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk::{AstarteData, aggregate::AstarteObject};
     use astarte_device_sdk_mock::MockDeviceClient;
     use edgehog_containers::bollard::errors::Error as BollardError;
@@ -473,7 +470,7 @@ mod tests {
     async fn receiver_queues_valid_request() {
         let (queue, _dir) = queue("hk_recv_ok").await;
         let notify = Arc::new(Notify::new());
-        let device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let device = MockDeviceClient::new();
 
         let mut receiver = Receiver::new(queue.clone(), Arc::clone(&notify), device);
 
@@ -501,7 +498,7 @@ mod tests {
     async fn receiver_sends_error_on_invalid_uuid() {
         let (queue, _dir) = queue("hk_recv_err").await;
         let notify = Arc::new(Notify::new());
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         device
             .expect_send_object_with_timestamp()
@@ -569,7 +566,7 @@ mod tests {
             .in_sequence(&mut seq)
             .returning(|| Box::pin(std::future::ready(Ok(4096))));
 
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_send_object_with_timestamp()
             .once()
@@ -649,7 +646,7 @@ mod tests {
                 ))))
             });
 
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_send_object_with_timestamp()
             .once()
@@ -713,7 +710,7 @@ mod tests {
             .once()
             .returning(|| Box::pin(std::future::ready(Ok(1024))));
 
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_send_object_with_timestamp()
             .once()
@@ -781,7 +778,7 @@ mod tests {
             .with(predicate::eq(Path::new("/var/lib/docker")))
             .returning(move |_| Ok(stat));
 
-        let device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let device = MockDeviceClient::new();
         let config = HousekeepingArgs {
             enabled: true,
             interval_secs: std::num::NonZeroU64::new(60).unwrap(),

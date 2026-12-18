@@ -197,9 +197,6 @@ async fn handle_bearers(
 mod tests {
     use super::*;
 
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk::types::AstarteData;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
@@ -213,7 +210,7 @@ mod tests {
             imsi: Some("imsi".to_string()),
         };
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client

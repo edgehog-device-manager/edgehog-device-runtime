@@ -166,9 +166,6 @@ fn update_cpu_info(cpu: &mut Cpu) {
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::AstarteData;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
 
@@ -176,7 +173,7 @@ mod tests {
 
     #[tokio::test]
     async fn hardware_info_test() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
         let mut seq = Sequence::new();
 

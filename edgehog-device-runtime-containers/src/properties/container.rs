@@ -207,9 +207,6 @@ impl From<ContainerStatus> for AstarteData {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use astarte_test_utils::with_insta;
     use rstest::{Context, rstest};
@@ -220,7 +217,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn expect_available_container_send_status(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
         status: ContainerStatus,
@@ -229,7 +226,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_available_container_send(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         container: &AvailableContainer<'_>,
         status: ContainerStatus,
@@ -261,7 +258,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn expect_available_container_unset(
-        client: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: &mut MockDeviceClient,
         seq: &mut Sequence,
         id: &Uuid,
     ) {
@@ -312,7 +309,7 @@ pub(crate) mod tests {
         for status in statuses {
             let container = AvailableContainer::new(&id);
 
-            let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+            let mut client = MockDeviceClient::new();
             let mut seq = Sequence::new();
 
             expect_available_container_send(&mut client, &mut seq, &container, status);
@@ -335,7 +332,7 @@ pub(crate) mod tests {
             restart_count: Some(1),
         };
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         expect_available_container_send(
@@ -393,7 +390,7 @@ pub(crate) mod tests {
 
         let container = AvailableContainer::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         expect_available_container_unset(&mut client, &mut seq, &id);

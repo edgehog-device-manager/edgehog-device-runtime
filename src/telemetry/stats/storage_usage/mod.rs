@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use astarte_device_sdk::IntoAstarteObject;
-use astarte_device_sdk::chrono::Utc;
+use astarte_device_sdk::Timestamp;
 use sysinfo::{Disk, Disks};
 use tracing::{error, instrument};
 
@@ -83,7 +83,7 @@ impl TelemetryTask for StorageUsage {
     where
         C: Client + Send + Sync + 'static,
     {
-        let timestamp = Utc::now();
+        let timestamp = Timestamp::now();
         let disks = Disks::new_with_refreshed_list();
 
         let mut usage: Vec<(String, DiskUsage)> = Vec::new();
@@ -149,9 +149,6 @@ async fn disk_uuid(disk: &Disk) -> Option<String> {
 mod tests {
     use astarte_device_sdk::AstarteData;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
 
@@ -211,7 +208,7 @@ mod tests {
             return;
         }
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
         client
             .expect_send_object_with_timestamp()

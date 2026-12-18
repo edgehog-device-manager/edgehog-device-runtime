@@ -185,13 +185,14 @@ impl<C> FileTransfer<Fs, SysPipe, C> {
         device: C,
         tracker: watch::Sender<Option<FileTransferProgress>>,
         cleanup: Arc<Notify>,
+        tls: rustls::ClientConfig,
     ) -> eyre::Result<Self>
     where
         C: Client + Send + Sync + 'static,
     {
         debug_assert!(args.enabled);
 
-        let client = FtHttpClient::create().wrap_err("can't construct file transfer client")?;
+        let client = FtHttpClient::create(tls).wrap_err("can't construct file transfer client")?;
 
         Ok(Self {
             queue,
@@ -906,9 +907,6 @@ mod tests {
 
     use astarte_device_sdk::AstarteData;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use aws_lc_rs::digest;
     use edgehog_store::db::Handle;
@@ -929,11 +927,8 @@ mod tests {
 
     async fn mk_def_transfer(
         prefix: &str,
-        client: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
-    ) -> (
-        FileTransfer<Fs, SysPipe, MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        TempDir,
-    ) {
+        client: MockDeviceClient,
+    ) -> (FileTransfer<Fs, SysPipe, MockDeviceClient>, TempDir) {
         let (tx, _rx) = watch::channel(None);
 
         mk_transfer(prefix, client, tx).await
@@ -941,22 +936,19 @@ mod tests {
 
     async fn mk_transfer(
         prefix: &str,
-        device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: MockDeviceClient,
         tracker: watch::Sender<Option<FileTransferProgress>>,
-    ) -> (
-        FileTransfer<Fs, SysPipe, MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        TempDir,
-    ) {
+    ) -> (FileTransfer<Fs, SysPipe, MockDeviceClient>, TempDir) {
         let dir = TempDir::with_prefix(prefix).unwrap();
 
         (mk_transfer_with_dir(device, tracker, &dir).await, dir)
     }
 
     async fn mk_transfer_with_dir(
-        device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: MockDeviceClient,
         tracker: watch::Sender<Option<FileTransferProgress>>,
         dir: &TempDir,
-    ) -> FileTransfer<Fs, SysPipe, MockDeviceClient<Mqtt<SqliteStore, PairingApi>>> {
+    ) -> FileTransfer<Fs, SysPipe, MockDeviceClient> {
         let db = Handle::open(dir.path().join("state.db")).await.unwrap();
 
         let queue = Queue::new(db);
@@ -974,6 +966,7 @@ mod tests {
             device,
             tracker,
             Arc::new(Notify::new()),
+            astarte_device_tls::config().unwrap(),
         )
         .unwrap()
     }
@@ -1239,11 +1232,7 @@ mod tests {
         MockedFtCall::new(call_get, req, content)
     }
 
-    fn add_download_ok_expect(
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
-        seq: &mut Sequence,
-        id: Uuid,
-    ) {
+    fn add_download_ok_expect(device: &mut MockDeviceClient, seq: &mut Sequence, id: Uuid) {
         device
             .expect_set_property()
             .with(
@@ -1282,7 +1271,7 @@ mod tests {
         let mock_download_event = mk_download(&server).await;
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         add_download_ok_expect(&mut device, &mut seq, *mock_download_event.req.id());
 
         let (mut transfer, _dir) = mk_def_transfer("should_download", device).await;
@@ -1373,7 +1362,7 @@ mod tests {
         });
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         add_download_ok_expect(&mut device, &mut seq, id);
 
         let (mut transfer, dir) = mk_def_transfer("should_download_tar", device).await;
@@ -1421,7 +1410,7 @@ mod tests {
         let mock_download_event = mk_download_part(&server).await;
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         add_download_ok_expect(&mut device, &mut seq, *mock_download_event.req.id());
 
         let (mut transfer, _dir) = mk_def_transfer("download", device).await;
@@ -1450,7 +1439,7 @@ mod tests {
         let mock_download_event = mk_download_not_satisfied(&server).await;
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         add_download_ok_expect(&mut device, &mut seq, *mock_download_event.req.id());
 
         let (mut transfer, _dir) = mk_def_transfer("download_full_unsatisfiable", device).await;
@@ -1489,7 +1478,7 @@ mod tests {
         let file_path_str = file_path.to_str().unwrap().to_string();
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_property()
             .with(
@@ -1532,7 +1521,7 @@ mod tests {
         let file_path_str = file_path.to_str().unwrap().to_string();
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_property()
             .with(
@@ -1576,7 +1565,7 @@ mod tests {
         let file_path_str = file_path.to_str().unwrap().to_string();
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_property()
             .with(
@@ -1595,7 +1584,7 @@ mod tests {
             .once()
             .in_sequence(&mut seq)
             .returning(|_, _, _| Ok(()));
-        let mut progress_device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut progress_device = MockDeviceClient::new();
         progress_device
             .expect_send_object()
             .times(1..)
@@ -1659,7 +1648,7 @@ mod tests {
         let mock_download_event = mk_download_wrong_digest(&server).await;
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_send_object()
             .with(
@@ -1706,7 +1695,7 @@ mod tests {
         let mock_download_event = mk_download(&server).await;
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         add_download_ok_expect(&mut device, &mut seq, *mock_download_event.req.id());
 
         let (mut transfer, _dir) = mk_def_transfer("update_job", device).await;
@@ -1747,7 +1736,7 @@ mod tests {
         let file_path_str = file_path.to_str().unwrap().to_string();
 
         let mut seq = Sequence::new();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         device
             .expect_property()
             .with(

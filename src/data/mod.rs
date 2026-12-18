@@ -16,9 +16,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::aggregate::AstarteObject;
 use astarte_device_sdk::astarte_device_error::Error;
-use astarte_device_sdk::chrono::{DateTime, Utc};
 use astarte_device_sdk::store::SqliteStore;
 use astarte_device_sdk::types::{AstarteData, TypeError};
 use tracing::{error, info};
@@ -49,7 +49,7 @@ pub(crate) async fn send_object_with_timestamp<C, T>(
     interface: &str,
     path: &str,
     data: T,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
 ) where
     C: Client,
     T: TryInto<AstarteObject, Error = Error<TypeError>>,

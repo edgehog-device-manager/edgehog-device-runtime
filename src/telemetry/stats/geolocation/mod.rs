@@ -18,7 +18,7 @@
 
 //! Location telemetry.
 
-use astarte_device_sdk::chrono::{DateTime, Utc};
+use astarte_device_sdk::Timestamp;
 use astarte_device_sdk::{Client, IntoAstarteObject};
 use eyre::Context;
 use tracing::{debug, error, instrument, trace};
@@ -85,7 +85,7 @@ impl GeolocationTelemetry {
     }
 
     #[instrument(skip_all)]
-    async fn get_location(conn: &zbus::Connection) -> eyre::Result<(Geolocation, DateTime<Utc>)> {
+    async fn get_location(conn: &zbus::Connection) -> eyre::Result<(Geolocation, Timestamp)> {
         let manager = geoclue::ManagerProxy::new(conn)
             .await
             .wrap_err("couldn't get Manger")?;
@@ -130,16 +130,22 @@ impl GeolocationTelemetry {
         let (ts_secs, ts_nanos) = location.timestamp().await?;
 
         let ts_secs = i64::try_from(ts_secs)
-            .inspect_err(|error| error!(%error,ts_secs,"couldn't convert timestamp seconds"))
+            .inspect_err(|error| error!(%error, ts_secs, "couldn't convert timestamp seconds"))
             .ok();
-        let ts_nanos = u32::try_from(ts_nanos)
-            .inspect_err(|error| error!(%error,ts_secs,"couldn't convert timestamp seconds"))
+        let ts_nanos = i32::try_from(ts_nanos)
+            .inspect_err(|error| error!(%error, ts_nanos, "couldn't convert timestamp nanoseconds"))
             .ok();
 
         let timestamp = ts_secs
             .zip(ts_nanos)
-            .and_then(|(ts_secs, ts_nanos)| DateTime::from_timestamp(ts_secs, ts_nanos))
-            .unwrap_or_else(Utc::now);
+            .and_then(|(ts_secs, ts_nanos)| {
+                Timestamp::new(ts_secs, ts_nanos)
+                    .inspect_err(|error| {
+                        error!(%error, ts_secs, ts_nanos, "couldn't create timestamp");
+                    })
+                    .ok()
+            })
+            .unwrap_or_else(Timestamp::now);
 
         Ok((
             Geolocation {

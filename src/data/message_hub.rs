@@ -22,9 +22,10 @@ use astarte_device_sdk::DeviceClient;
 use astarte_device_sdk::builder::DeviceBuilder;
 use astarte_device_sdk::prelude::*;
 use astarte_device_sdk::store::SqliteStore;
-use astarte_device_sdk::transport::grpc::{Grpc, GrpcConfig};
+use astarte_device_sdk::transport::grpc::{Grpc, store::GrpcStore};
 use edgehog_config::sdk::MessageHubConfig;
 use eyre::Context;
+use rustls::ClientConfig;
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use tracing::warn;
@@ -52,8 +53,9 @@ impl MessageHubOptions {
         tasks: &mut JoinSet<eyre::Result<()>>,
         store: SqliteStore,
         options: &DeviceRuntimeOptions,
-    ) -> eyre::Result<DeviceClient<Grpc<SqliteStore>>> {
-        let grpc_cfg = GrpcConfig::from_url(DEVICE_RUNTIME_NODE_UUID, self.endpoint.to_string())
+        tls: ClientConfig,
+    ) -> eyre::Result<DeviceClient<Grpc, GrpcStore<SqliteStore>>> {
+        let grpc_cfg = Grpc::from_url(DEVICE_RUNTIME_NODE_UUID, self.endpoint.to_string())
             .wrap_err("invalid message-hub endpoint")?;
 
         let (device, connection) = add_interfaces(DeviceBuilder::new(), options)
@@ -61,6 +63,7 @@ impl MessageHubOptions {
             .writable_dir(options.store_directory.store_dir())
             .store(store)
             .connection(grpc_cfg)
+            .client_tls(tls)
             .build()
             .await
             .wrap_err("couldn't connect to Astarte")?;

@@ -57,9 +57,11 @@ pub async fn bind_port() -> (TcpListener, u16) {
 
 /// Start a [`ConnectionsManager`] instance.
 pub async fn con_manager(url: String, secure: bool) -> Result<(), Disconnected> {
-    let mut con_manager = ConnectionsManager::connect(url.as_str().try_into().unwrap(), secure)
-        .await
-        .expect("failed to connect connections manager");
+    let tls = astarte_device_tls::config().expect("failed to configure TLS");
+    let mut con_manager =
+        ConnectionsManager::connect(url.as_str().try_into().unwrap(), secure, tls)
+            .await
+            .expect("failed to connect connections manager");
     con_manager
         .handle_connections(&CancellationToken::new())
         .await

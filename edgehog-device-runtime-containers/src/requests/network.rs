@@ -45,7 +45,7 @@ pub struct CreateNetwork {
 #[cfg(test)]
 pub(crate) mod tests {
 
-    use astarte_device_sdk::chrono::Utc;
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
     use uuid::Uuid;
 
@@ -92,7 +92,7 @@ pub(crate) mod tests {
             path: "/network".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

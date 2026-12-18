@@ -1,4 +1,19 @@
-// Copyright 2024 SECO Mind Srl
+// This file is part of Edgehog.
+//
+// Copyright 2024, 2026 SECO Mind Srl
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
 // SPDX-License-Identifier: Apache-2.0
 
 //! Collection of connections and respective methods.
@@ -6,7 +21,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt::{Debug, Formatter};
+use std::sync::Arc;
 
+use rustls::ClientConfig;
 use tokio::sync::mpsc::Sender;
 use tracing::{debug, error, instrument, trace};
 
@@ -24,6 +41,8 @@ pub(crate) struct Connections {
     /// Write side of the channel used by each connection to send data to the [`ConnectionsManager`].
     /// This field is only cloned and passed to every connection when created.
     tx_ws: Sender<ProtoMessage>,
+    /// Shared TLS client configuration.
+    tls: Arc<ClientConfig>,
 }
 
 impl Debug for Connections {
@@ -36,10 +55,11 @@ impl Debug for Connections {
 
 impl Connections {
     /// Initialize the Connections' collection.
-    pub(crate) fn new(tx_ws: Sender<ProtoMessage>) -> Self {
+    pub(crate) fn new(tx_ws: Sender<ProtoMessage>, tls: Arc<ClientConfig>) -> Self {
         Self {
             connections: HashMap::new(),
             tx_ws,
+            tls,
         }
     }
 
@@ -65,9 +85,10 @@ impl Connections {
         }
 
         let tx_ws = self.tx_ws.clone();
+        let tls = Arc::clone(&self.tls);
 
         self.try_add(request_id.clone(), || {
-            Connection::with_http(request_id, tx_ws, http_req).map_err(Error::from)
+            Connection::with_http(request_id, tx_ws, http_req, &tls).map_err(Error::from)
         })
     }
 
@@ -77,9 +98,10 @@ impl Connections {
         debug_assert!(http_req.is_ws_upgrade());
 
         let tx_ws = self.tx_ws.clone();
+        let tls = Arc::clone(&self.tls);
 
         self.try_add(request_id.clone(), || {
-            Connection::with_ws(request_id, tx_ws, http_req).map_err(Error::from)
+            Connection::with_ws(request_id, tx_ws, http_req, tls).map_err(Error::from)
         })
     }
 
@@ -176,7 +198,8 @@ mod tests {
     #[tokio::test]
     async fn test_try_add() {
         let (tx, _rx) = tokio::sync::mpsc::channel::<ProtoMessage>(50);
-        let mut collection = Connections::new(tx);
+        let tls = Arc::new(astarte_device_tls::config().unwrap());
+        let mut collection = Connections::new(tx, tls);
 
         let id = Id::try_from(b"test_id".to_vec()).unwrap();
 

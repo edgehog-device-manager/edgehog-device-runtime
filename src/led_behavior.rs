@@ -230,8 +230,8 @@ mod tests {
 
     use super::*;
 
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::Value;
-    use astarte_device_sdk::chrono::Utc;
     use tokio::time::Duration;
 
     #[tokio::test]
@@ -261,7 +261,7 @@ mod tests {
             path: "/42/behavior".to_string(),
             data: Value::Individual {
                 data: "Blink60Seconds".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -280,7 +280,7 @@ mod tests {
             path: "/42/behavior".to_string(),
             data: Value::Individual {
                 data: "DoubleBlink60Seconds".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -299,7 +299,7 @@ mod tests {
             path: "/42/behavior".to_string(),
             data: Value::Individual {
                 data: "SlowBlink60Seconds".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

@@ -100,9 +100,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use edgehog_store::conversions::SqlUuid;
     use edgehog_store::db;
@@ -123,7 +120,7 @@ mod tests {
     struct TestFixture {
         tempdir: TempDir,
         client: Docker,
-        device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: MockDeviceClient,
         store: StateStore,
         id: Uuid,
     }
@@ -131,7 +128,7 @@ mod tests {
     async fn setup_test_fixture() -> TestFixture {
         let tempdir = TempDir::new().unwrap();
         let client = Docker::connect().await.unwrap();
-        let device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let device = MockDeviceClient::new();
 
         let db_file = tempdir.path().join("state.db");
         let handle = db::Handle::open(&db_file).await.unwrap();

@@ -85,8 +85,8 @@ impl TryFrom<&SessionInfo> for Url {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
     use astarte_device_sdk::types::AstarteData;
     use astarte_device_sdk::{DeviceEvent, Value};
     use std::net::Ipv4Addr;
@@ -122,7 +122,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

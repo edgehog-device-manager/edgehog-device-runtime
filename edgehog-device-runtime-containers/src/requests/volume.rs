@@ -115,7 +115,7 @@ impl TryFrom<AstarteData> for CommandValue {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::chrono::Utc;
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
     use uuid::Uuid;
 
@@ -169,7 +169,7 @@ pub(crate) mod tests {
             path: "/volume".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }
@@ -193,7 +193,7 @@ pub(crate) mod tests {
             path: format!("/{volume_id}/command"),
             data: Value::Individual {
                 data: "Delete".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

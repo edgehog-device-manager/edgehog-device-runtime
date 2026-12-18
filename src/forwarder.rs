@@ -166,13 +166,15 @@ impl SessionState {
 #[derive(Debug)]
 pub struct Forwarder<C> {
     client: C,
+    tls: rustls::ClientConfig,
     tasks: HashMap<SessionInfo, JoinHandle<()>>,
 }
 
 impl<C> Forwarder<C> {
-    pub fn new(client: C) -> Self {
+    pub fn new(client: C, tls: rustls::ClientConfig) -> Self {
         Self {
             client,
+            tls,
             tasks: HashMap::default(),
         }
     }
@@ -196,6 +198,7 @@ impl<C> Forwarder<C> {
         let secure = sinfo.secure;
         let session_token = sinfo.session_token.clone();
         let publisher = self.client.clone();
+        let tls = self.tls.clone();
         self.get_running(sinfo).or_insert_with(|| {
             info!("opening a new session");
 
@@ -203,9 +206,15 @@ impl<C> Forwarder<C> {
 
             // spawn a new task responsible for handling the remote terminal operations
             tokio::spawn(async move {
-                let res =
-                    Self::handle_session(edgehog_url, session_token, secure, publisher, &cancel)
-                        .await;
+                let res = Self::handle_session(
+                    edgehog_url,
+                    session_token,
+                    secure,
+                    publisher,
+                    tls,
+                    &cancel,
+                )
+                .await;
 
                 if let Err(error) = res {
                     error!(%error, "session failed");
@@ -228,6 +237,7 @@ impl<C> Forwarder<C> {
         session_token: String,
         secure: bool,
         mut client: C,
+        tls: rustls::ClientConfig,
         cancel: &CancellationToken,
     ) -> Result<(), ForwarderError>
     where
@@ -243,6 +253,7 @@ impl<C> Forwarder<C> {
             session_token.clone(),
             secure,
             &mut client,
+            tls,
             cancel,
         )
         .await
@@ -265,12 +276,13 @@ impl<C> Forwarder<C> {
         session_token: String,
         secure: bool,
         client: &mut C,
+        tls: rustls::ClientConfig,
         cancel: &CancellationToken,
     ) -> Result<(), ForwarderError>
     where
         C: Client + Send + Sync + 'static,
     {
-        let mut con_manager = ConnectionsManager::connect(edgehog_url.clone(), secure).await?;
+        let mut con_manager = ConnectionsManager::connect(edgehog_url.clone(), secure, tls).await?;
 
         // update the session state to "Connected"
         SessionState::connected(session_token.clone())
@@ -340,13 +352,11 @@ where
 mod tests {
     use super::*;
 
+    use astarte_device_sdk::Timestamp;
     use astarte_device_sdk::Value;
     use astarte_device_sdk::aggregate::AstarteObject;
     use astarte_device_sdk::astarte_interfaces::schema::Ownership;
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::{SqliteStore, StoredProp};
-    use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk::store::{StoredProp, UpdatedAt};
     use astarte_device_sdk::{DeviceEvent, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
@@ -417,7 +427,7 @@ mod tests {
     #[tokio::test]
     async fn test_session_state_send() {
         let ss = SessionState::connected("abcd".to_string());
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -454,26 +464,28 @@ mod tests {
 
     #[tokio::test]
     async fn test_init_forwarder() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         mock_forwarder_init(&mut client);
-        let mut f = Forwarder::new(client);
+        let mut f = Forwarder::new(client, astarte_device_tls::config().unwrap());
         let res = f.init().await;
 
         assert!(res.is_ok());
     }
 
-    fn mock_forwarder_init(pub_sub: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>) {
+    fn mock_forwarder_init(pub_sub: &mut MockDeviceClient) {
         pub_sub
             .expect_interface_props()
             .withf(move |iface: &str| iface == FORWARDER_SESSION_STATE_INTERFACE)
             .returning(|_: &str| {
-                Ok(vec![StoredProp {
-                    interface: FORWARDER_SESSION_STATE_INTERFACE.to_string(),
-                    path: "/abcd/status".to_string(),
-                    value: AstarteData::String("Connected".to_string()),
-                    interface_major: 0,
-                    ownership: Ownership::Device,
-                }])
+                Ok(vec![StoredProp::from_device(
+                    FORWARDER_SESSION_STATE_INTERFACE.to_string(),
+                    "/abcd/status".to_string(),
+                    AstarteData::String("Connected".to_string()),
+                    0,
+                    Ownership::Device,
+                    0,
+                    UpdatedAt::new(Timestamp::now(), 0),
+                )])
             });
 
         pub_sub
@@ -486,14 +498,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_sessions() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
-        client
-            .expect_clone()
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+        client.expect_clone().returning(MockDeviceClient::new);
 
         let mut f = Forwarder {
             client,
+            tls: astarte_device_tls::config().unwrap(),
             tasks: HashMap::from([(
                 SessionInfo {
                     host: Ipv4Addr::LOCALHOST.to_string(),
@@ -523,7 +534,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
