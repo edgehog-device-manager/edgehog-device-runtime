@@ -19,13 +19,16 @@
 //! Container cpu statistics
 
 use astarte_device_sdk::IntoAstarteObject;
-use bollard::models::ContainerCpuStats;
+use bollard::{models::ContainerCpuStats, plugin::ContainerCpuUsage};
+use tracing::{debug, warn};
 
 use super::{IntoAstarteExt, Metric};
 
 #[derive(Debug, Clone, PartialEq, IntoAstarteObject)]
 #[astarte_object(rename_all = "camelCase")]
 pub(crate) struct ContainerCpu {
+    #[astarte_object(fallible)]
+    usage_percentage: f64,
     cpu_usage_total_usage: i64,
     cpu_usage_percpu_usage: Vec<i64>,
     cpu_usage_usage_in_kernelmode: i64,
@@ -48,6 +51,8 @@ pub(crate) struct ContainerCpu {
 
 impl ContainerCpu {
     pub(crate) fn from_stats(cpu: ContainerCpuStats, pre: ContainerCpuStats) -> Self {
+        let usage_percentage = Self::calculate_usage_percentage(&cpu, &pre);
+
         let usage = cpu.cpu_usage.unwrap_or_default();
         let throttling = cpu.throttling_data.unwrap_or_default();
 
@@ -55,6 +60,7 @@ impl ContainerCpu {
         let pre_throttling = pre.throttling_data.unwrap_or_default();
 
         Self {
+            usage_percentage,
             cpu_usage_total_usage: usage.total_usage.into_astarte(),
             cpu_usage_percpu_usage: usage.percpu_usage.into_astarte(),
             cpu_usage_usage_in_kernelmode: usage.usage_in_kernelmode.into_astarte(),
@@ -74,6 +80,57 @@ impl ContainerCpu {
             pre_throttling_data_throttled_periods: pre_throttling.throttled_periods.into_astarte(),
             pre_throttling_data_throttled_time: pre_throttling.throttled_time.into_astarte(),
         }
+    }
+
+    fn calculate_usage_percentage(cpu: &ContainerCpuStats, pre: &ContainerCpuStats) -> f64 {
+        let total_usage = cpu
+            .cpu_usage
+            .as_ref()
+            .and_then(|u| u.total_usage)
+            .unwrap_or_default();
+        let pre_total_usage = pre
+            .cpu_usage
+            .as_ref()
+            .and_then(|u| u.total_usage)
+            .unwrap_or_default();
+
+        let system_cpu_usage = cpu.system_cpu_usage.unwrap_or_default();
+        let pre_system_cpu_usage = pre.system_cpu_usage.unwrap_or_default();
+
+        let cpu_delta = total_usage.saturating_sub(pre_total_usage);
+        let system_cpu_delta = system_cpu_usage.saturating_sub(pre_system_cpu_usage);
+
+        if system_cpu_delta == 0 || cpu_delta == 0 {
+            debug!(
+                system_cpu_delta,
+                cpu_delta, "one of cpu delta values is zero"
+            );
+            return 0.0;
+        }
+
+        let number_cpus = cpu
+            .online_cpus
+            .or_else(|| Self::fallback_number_cpus(cpu.cpu_usage.as_ref()))
+            .map(f64::from);
+
+        let Some(number_cpus) = number_cpus else {
+            return 0.0;
+        };
+
+        (cpu_delta as f64 / system_cpu_delta as f64)
+            .algebraic_mul(number_cpus)
+            .algebraic_mul(100.0)
+    }
+
+    fn fallback_number_cpus(usage: Option<&ContainerCpuUsage>) -> Option<u32> {
+        usage
+            .and_then(|u| u.percpu_usage.as_ref())
+            .map(|core_usage| core_usage.len())
+            .and_then(|n| {
+                u32::try_from(n)
+                    .inspect_err(|_| warn!(n, "number of cores out of range"))
+                    .ok()
+            })
     }
 }
 
@@ -133,6 +190,7 @@ mod tests {
         let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
 
         let expected = ContainerCpu {
+            usage_percentage: 40.0,
             cpu_usage_total_usage: 1000,
             cpu_usage_percpu_usage: vec![200, 800],
             cpu_usage_usage_in_kernelmode: 400,
@@ -165,6 +223,7 @@ mod tests {
         let timestamp = Timestamp::now();
 
         let stats = ContainerCpu {
+            usage_percentage: 40.0,
             cpu_usage_total_usage: 1000,
             cpu_usage_percpu_usage: vec![200, 800],
             cpu_usage_usage_in_kernelmode: 400,
@@ -187,6 +246,7 @@ mod tests {
 
         let expected_object = AstarteObject::from_iter(
             [
+                ("usagePercentage", AstarteData::try_from(40.0).unwrap()),
                 ("cpuUsageTotalUsage", AstarteData::LongInteger(1000)),
                 (
                     "cpuUsagePercpuUsage",
@@ -240,5 +300,91 @@ mod tests {
             .returning(|_, _, _, _| Ok(()));
 
         stats.send(&id, &mut client, &timestamp).await;
+    }
+
+    #[test]
+    fn from_container_stats_should_fallback_to_online_cpus_when_percpu_is_none() {
+        let cpu_stats = ContainerCpuStats {
+            cpu_usage: Some(ContainerCpuUsage {
+                total_usage: Some(1000),
+                percpu_usage: None,
+                usage_in_kernelmode: Some(400),
+                usage_in_usermode: Some(600),
+            }),
+            system_cpu_usage: Some(5000),
+            online_cpus: Some(4),
+            throttling_data: None,
+        };
+        let precpu_stats = create_mock_cpu_stats(500, vec![], 200, 300, 2500, 4, 0, 0, 0);
+
+        let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
+
+        assert_eq!(result.usage_percentage, 80.0);
+    }
+
+    #[test]
+    fn from_container_stats_should_fallback_to_online_cpus_when_percpu_is_empty() {
+        let cpu_stats = create_mock_cpu_stats(1000, vec![], 400, 600, 5000, 4, 0, 0, 0);
+        let precpu_stats = create_mock_cpu_stats(500, vec![], 200, 300, 2500, 4, 0, 0, 0);
+
+        let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
+
+        assert_eq!(result.usage_percentage, 80.0);
+    }
+
+    #[test]
+    fn from_container_stats_should_allow_usage_percentage_over_100() {
+        let cpu_stats = create_mock_cpu_stats(3500, vec![], 0, 0, 7500, 4, 0, 0, 0);
+        let precpu_stats = create_mock_cpu_stats(500, vec![], 0, 0, 2500, 4, 0, 0, 0);
+
+        let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
+
+        assert_eq!(result.usage_percentage, 240.0);
+    }
+
+    #[test]
+    fn from_container_stats_should_return_zero_when_system_cpu_delta_is_zero() {
+        let cpu_stats = create_mock_cpu_stats(1000, vec![200, 800], 0, 0, 5000, 4, 0, 0, 0);
+        let precpu_stats = create_mock_cpu_stats(500, vec![100, 400], 0, 0, 5000, 4, 0, 0, 0);
+
+        let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
+
+        assert_eq!(result.usage_percentage, 0.0);
+    }
+
+    #[test]
+    fn from_container_stats_should_return_zero_on_counter_underflow() {
+        let cpu_stats = create_mock_cpu_stats(400, vec![200, 200], 0, 0, 5000, 4, 0, 0, 0);
+        let precpu_stats = create_mock_cpu_stats(500, vec![100, 400], 0, 0, 2500, 4, 0, 0, 0);
+        assert_eq!(
+            ContainerCpu::from_stats(cpu_stats, precpu_stats).usage_percentage,
+            0.0
+        );
+
+        let cpu_stats = create_mock_cpu_stats(1000, vec![200, 800], 0, 0, 2000, 4, 0, 0, 0);
+        let precpu_stats = create_mock_cpu_stats(500, vec![100, 400], 0, 0, 2500, 4, 0, 0, 0);
+        assert_eq!(
+            ContainerCpu::from_stats(cpu_stats, precpu_stats).usage_percentage,
+            0.0
+        );
+    }
+
+    #[test]
+    fn from_container_stats_should_return_zero_when_cpus_missing() {
+        let cpu_stats = ContainerCpuStats {
+            cpu_usage: Some(ContainerCpuUsage {
+                total_usage: Some(1000),
+                percpu_usage: None,
+                ..Default::default()
+            }),
+            system_cpu_usage: Some(5000),
+            online_cpus: None,
+            throttling_data: None,
+        };
+        let precpu_stats = create_mock_cpu_stats(500, vec![], 0, 0, 2500, 0, 0, 0, 0);
+
+        let result = ContainerCpu::from_stats(cpu_stats, precpu_stats);
+
+        assert_eq!(result.usage_percentage, 0.0);
     }
 }
