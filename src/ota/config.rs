@@ -16,21 +16,37 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::PathBuf;
+
 use edgehog_config::ota::{OtaConfig, RaucDbus, Reboot};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::config::loader::Override;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtaArgs {
     pub enabled: bool,
+    /// Optional custom download directory
+    pub download_directory: Option<PathBuf>,
     pub reboot: Reboot,
     pub streaming: bool,
     /// RAUC configuration for the OTA
     pub rauc: RaucConfig,
 }
 
+impl OtaArgs {
+    /// Configures the legacy option in the configuration file
+    pub fn legacy_ota_config(mut self, download_directory: Option<PathBuf>) -> Self {
+        self.download_directory.merge(download_directory);
+
+        self
+    }
+}
+
 impl Default for OtaArgs {
     fn default() -> Self {
         Self {
             enabled: true,
+            download_directory: None,
             reboot: Default::default(),
             streaming: Default::default(),
             rauc: Default::default(),
@@ -42,6 +58,7 @@ impl From<Option<OtaConfig>> for OtaArgs {
     fn from(value: Option<OtaConfig>) -> Self {
         let Some(OtaConfig {
             enabled,
+            download_directory,
             reboot,
             streaming,
             rauc,
@@ -52,6 +69,7 @@ impl From<Option<OtaConfig>> for OtaArgs {
 
         Self {
             enabled: enabled.unwrap_or(true),
+            download_directory,
             reboot: reboot.unwrap_or_default(),
             streaming: streaming.unwrap_or_default(),
             rauc: RaucConfig::from(rauc),
@@ -88,6 +106,7 @@ mod tests {
     fn default_values() {
         let exp = OtaArgs {
             enabled: true,
+            download_directory: None,
             reboot: Reboot::Default,
             streaming: false,
             rauc: RaucConfig {

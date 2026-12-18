@@ -213,7 +213,8 @@ impl<F> FileStorage<F> {
         id: &Uuid,
         file_path: PathBuf,
     ) -> io::Result<tokio::fs::File> {
-        let dir_path = self.dir_path(id);
+        let dir_path = tokio::fs::canonicalize(self.dir_path(id)).await?;
+        let file_path = tokio::fs::canonicalize(file_path).await?;
 
         if !file_path.starts_with(&dir_path) {
             error!(file_path = %file_path.display(), dir_path = %dir_path.display(), "path received outside target uuid path");

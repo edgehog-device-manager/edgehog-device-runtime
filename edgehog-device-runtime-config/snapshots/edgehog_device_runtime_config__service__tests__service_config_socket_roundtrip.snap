@@ -4,5 +4,8 @@ expression: toml_str
 ---
 enabled = true
 
+[config]
+wait_for_first = true
+
 [listener]
 socket = "127.0.0.1:50052"

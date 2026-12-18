@@ -26,11 +26,14 @@ use serde::{Deserialize, Serialize};
 use crate::Mergiable;
 
 /// Configuration for the Edgehog Local Service.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ServiceConfig {
     /// Flag to enable the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Settings for the Config service
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigService>,
     /// Listener for the service
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listener: Option<Listener>,
@@ -38,15 +41,36 @@ pub struct ServiceConfig {
 
 impl Mergiable for ServiceConfig {
     fn merge(&mut self, value: Self) {
-        let Self { enabled, listener } = value;
+        let Self {
+            enabled,
+            listener,
+            config,
+        } = value;
 
         self.enabled = enabled.or(self.enabled);
         self.listener = listener.or(self.listener.take());
+        self.config = config.or(self.config.take());
+    }
+}
+
+/// Settings for the Configuration service.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ConfigService {
+    /// Wait for the first dynamic configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_for_first: Option<bool>,
+}
+
+impl Mergiable for ConfigService {
+    fn merge(&mut self, value: Self) {
+        let Self { wait_for_first } = value;
+
+        self.wait_for_first = wait_for_first.or(self.wait_for_first);
     }
 }
 
 /// Listener for the service
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Listener {
     /// Unix domain socket
@@ -73,6 +97,21 @@ impl Default for Listener {
     }
 }
 
+/// Configuration for the Edgehog Local Service.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ConfigServiceCfg {
+    /// Waits for at least one config to be received before starting the edgehog-device-runtime.
+    pub wait_for_config: Option<bool>,
+}
+
+impl Mergiable for ConfigServiceCfg {
+    fn merge(&mut self, value: Self) {
+        let Self { wait_for_config } = value;
+
+        self.wait_for_config = wait_for_config.or(self.wait_for_config);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use astarte_test_utils::with_insta;
@@ -86,6 +125,9 @@ pub(crate) mod tests {
             listener: Some(Listener::Unix(PathBuf::from(
                 "/tmp/edgehog-device-runtime.sock",
             ))),
+            config: Some(ConfigService {
+                wait_for_first: Some(true),
+            }),
         })
     }
 
@@ -122,6 +164,9 @@ pub(crate) mod tests {
         let exp = ServiceConfig {
             enabled: Some(true),
             listener: Some(Listener::Socket("127.0.0.1:50052".parse().unwrap())),
+            config: Some(ConfigService {
+                wait_for_first: Some(true),
+            }),
         };
 
         let toml_str = toml::to_string_pretty(&exp).unwrap();
@@ -149,16 +194,25 @@ pub(crate) mod tests {
         let mut base = ServiceConfig {
             enabled: Some(true),
             listener: Some(Listener::Unix(PathBuf::from("/tmp/base.sock"))),
+            config: Some(ConfigService {
+                wait_for_first: Some(true),
+            }),
         };
 
         let override_cfg = ServiceConfig {
             enabled: None,
             listener: Some(Listener::Socket("127.0.0.1:8080".parse().unwrap())),
+            config: Some(ConfigService {
+                wait_for_first: Some(true),
+            }),
         };
 
         let exp = ServiceConfig {
             enabled: Some(true),
             listener: Some(Listener::Socket("127.0.0.1:8080".parse().unwrap())),
+            config: Some(ConfigService {
+                wait_for_first: Some(true),
+            }),
         };
 
         base.merge(override_cfg);

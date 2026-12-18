@@ -39,7 +39,6 @@ use uuid::Uuid;
 #[cfg(test)]
 use mockall::automock;
 
-use crate::DeviceManagerOptions;
 use crate::controller::actor::Actor;
 use crate::http::default_http_client_builder;
 use crate::ota::rauc::BundleInfo;
@@ -388,17 +387,18 @@ where
     U: StateRepository<PersistentState>,
 {
     pub fn new(
-        opts: &DeviceManagerOptions,
+        system_update: T,
+        config: OtaArgs,
+        state_repository: U,
+        download_file_path: PathBuf,
         tx_publisher: mpsc::Sender<OtaStatus>,
         flag: OtaInProgress,
-        system_update: T,
-        state_repository: U,
     ) -> Self {
         Ota {
             system_update,
-            config: opts.ota,
+            config,
             state_repository,
-            download_file_path: opts.download_directory.clone(),
+            download_file_path,
             ota_status: OtaStatus::Idle,
             flag,
             publisher_tx: tx_publisher,
