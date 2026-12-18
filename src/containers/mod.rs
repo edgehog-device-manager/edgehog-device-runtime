@@ -23,6 +23,7 @@ use astarte_device_sdk::prelude::PropAccess;
 use edgehog_containers::requests::ContainerRequest;
 use edgehog_containers::service::Service;
 use edgehog_containers::service::events::{ContainerEvent, EventError, ServiceHandle};
+use edgehog_containers::service::image_policy::ImagePolicyService;
 use edgehog_containers::store::StateStore;
 use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
@@ -46,7 +47,7 @@ use crate::controller::EVENT_BUFFER;
 use crate::controller::actor::{Actor, Persisted};
 use crate::jobs::Queue;
 
-pub use self::config::{ContainersArgs, HousekeepingArgs};
+pub use self::config::{ContainersArgs, DefaultPoliciesArgs, HousekeepingArgs};
 use self::housekeeping::{Housekeeping, Receiver as HousekeepingReceiver};
 use self::interface::SystemPruneRequest;
 
@@ -80,6 +81,9 @@ pub(crate) async fn setup<D>(
 where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
+    let policies = ImagePolicyService::new(config.policies.default);
+    let housekeeping = config.housekeeping;
+
     // Try to connect to docker or fail.
     let client = match Docker::connect().await {
         Ok(client) => client,
@@ -121,6 +125,7 @@ where
             device.clone(),
             state_store.clone(),
             store_dir,
+            policies,
         ),
         op_lock: Arc::clone(&op_lock),
     };
@@ -130,7 +135,7 @@ where
 
     let hk_notify = Arc::new(Notify::new());
     let hk_worker = Housekeeping::new(
-        config.housekeeping,
+        housekeeping,
         client.clone(),
         device.clone(),
         jobs.clone(),
