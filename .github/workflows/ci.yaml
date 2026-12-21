@@ -78,21 +78,21 @@ jobs:
           persist-credentials: false
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+        uses: Homebrew/actions/setup-homebrew@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: install rust toolchain
         # zizmor: ignore[cache-poisoning] we release and publish in another job without cache
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: true
       - parallel:
           - name: Cache Homebrew prefix from Brewfile
-            uses: Homebrew/actions/cache-homebrew-prefix@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
+            uses: Homebrew/actions/cache-homebrew-prefix@9938643fc0d849caeb9950072e7d54294e160eb2 # 2026.12.14.1
             with:
               brewfile: true
           - uses: $/.github/actions/install-deps
-          - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+          - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
             with:
               tool: |
                 cargo-docs-rs
