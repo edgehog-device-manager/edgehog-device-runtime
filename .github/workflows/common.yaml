@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Cache Homebrew prefix from Brewfile
