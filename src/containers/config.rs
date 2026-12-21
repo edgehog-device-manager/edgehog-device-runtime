@@ -19,12 +19,13 @@
 //! Configuration for the container service.
 
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 
 use edgehog_config::Percentage;
 use edgehog_config::container::{
     ContainersConfig, DefaultPolicies, HousekeepingConfig, PolicyType,
 };
-use edgehog_containers::properties::image_policy::ContainerPolicy as RuntimeContainerPolicy;
+use edgehog_containers::service::image_policy::DefaultContainerPolicy;
 
 use crate::fs::DEFAULT_MAX_FREE_PERCENTAGE;
 
@@ -34,7 +35,7 @@ use super::MAX_INIT_RETRIES;
 pub const DEFAULT_HOUSEKEEPING_INTERVAL_SECS: NonZeroU64 = NonZeroU64::new(3600).unwrap();
 
 /// Configuration for the container service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainersArgs {
     /// Enables the container service.
     pub(crate) enabled: bool,
@@ -42,6 +43,10 @@ pub struct ContainersArgs {
     pub(crate) required: bool,
     /// Maximum number of retries for the initialization of the service.
     pub(crate) max_retries: usize,
+    /// Optional path to a PEM certificate bundle whose X.509 certificates (trusted CAs and
+    /// `codeSigning` leaf certificates) are loaded into the truststore and reported to Edgehog for
+    /// `SignedBy` image policies.
+    pub truststore: Option<PathBuf>,
     /// Configuration for periodic container housekeeping.
     pub housekeeping: HousekeepingArgs,
     /// Pulling policy config for containers.
@@ -54,6 +59,7 @@ impl Default for ContainersArgs {
             enabled: true,
             required: false,
             max_retries: MAX_INIT_RETRIES,
+            truststore: None,
             housekeeping: HousekeepingArgs::default(),
             policies: DefaultPoliciesArgs::default(),
         }
@@ -66,6 +72,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled,
             required,
             max_retries,
+            truststore,
             housekeeping,
             policies,
         }) = value
@@ -77,6 +84,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
             enabled: enabled.unwrap_or(true),
             required: required.unwrap_or(false),
             max_retries: max_retries.unwrap_or(MAX_INIT_RETRIES),
+            truststore,
             housekeeping: HousekeepingArgs::from(housekeeping),
             policies: DefaultPoliciesArgs::from(policies),
         }
@@ -87,7 +95,7 @@ impl From<Option<ContainersConfig>> for ContainersArgs {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefaultPoliciesArgs {
     /// Pulling policy applied when no repository-specific rule matches
-    pub default: RuntimeContainerPolicy,
+    pub default: DefaultContainerPolicy,
 }
 
 impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
@@ -97,8 +105,8 @@ impl From<Option<DefaultPolicies>> for DefaultPoliciesArgs {
         };
 
         let default = match default.unwrap_or_default() {
-            PolicyType::InsecureAcceptAnything => RuntimeContainerPolicy::InsecureAcceptAnything,
-            PolicyType::Reject => RuntimeContainerPolicy::Reject,
+            PolicyType::InsecureAcceptAnything => DefaultContainerPolicy::InsecureAcceptAnything,
+            PolicyType::Reject => DefaultContainerPolicy::Reject,
         };
 
         Self { default }
@@ -158,6 +166,7 @@ mod tests {
             enabled: true,
             required: false,
             max_retries: MAX_INIT_RETRIES,
+            truststore: None,
             housekeeping: HousekeepingArgs {
                 enabled: true,
                 interval_secs: DEFAULT_HOUSEKEEPING_INTERVAL_SECS,
@@ -176,6 +185,7 @@ mod tests {
             enabled: None,
             required: Some(true),
             max_retries: None,
+            truststore: None,
             housekeeping: Some(HousekeepingConfig {
                 enabled: None,
                 interval_secs: NonZeroU64::new(60),
@@ -190,6 +200,7 @@ mod tests {
                 enabled: true,
                 required: true,
                 max_retries: MAX_INIT_RETRIES,
+                truststore: None,
                 housekeeping: HousekeepingArgs {
                     enabled: true,
                     interval_secs: NonZeroU64::new(60).unwrap(),
@@ -203,6 +214,7 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             max_retries: Some(3),
+            truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
             housekeeping: Some(HousekeepingConfig {
                 enabled: Some(false),
                 interval_secs: NonZeroU64::new(1800),
@@ -219,13 +231,14 @@ mod tests {
                 enabled: false,
                 required: true,
                 max_retries: 3,
+                truststore: Some(PathBuf::from("/etc/edgehog/containers-ca.pem")),
                 housekeeping: HousekeepingArgs {
                     enabled: false,
                     interval_secs: NonZeroU64::new(1800).unwrap(),
                     storage_reserved: Percentage::new(25).unwrap(),
                 },
                 policies: DefaultPoliciesArgs {
-                    default: RuntimeContainerPolicy::Reject,
+                    default: DefaultContainerPolicy::Reject,
                 },
             }
         );
@@ -239,18 +252,20 @@ mod tests {
         assert!(args.enabled);
         assert!(!args.required);
         assert_eq!(args.max_retries, MAX_INIT_RETRIES);
+        assert_eq!(args.truststore, None);
         assert_eq!(args.policies, DefaultPoliciesArgs::default());
         assert_eq!(
             args.policies.default,
-            RuntimeContainerPolicy::InsecureAcceptAnything
+            DefaultContainerPolicy::InsecureAcceptAnything
         );
         assert_eq!(ContainersArgs::from(None), ContainersArgs::default());
     }
 
     #[test]
-    fn should_deserialize_containers_policy_config() {
+    fn should_deserialize_containers_policy_and_truststore_config() {
         let raw = r#"
 enabled = true
+truststore = "/etc/edgehog/containers-ca.pem"
 
 [policies]
 default = "Reject"
@@ -260,12 +275,16 @@ default = "Reject"
         let args = ContainersArgs::from(Some(cfg));
 
         assert_eq!(
+            args.truststore,
+            Some(PathBuf::from("/etc/edgehog/containers-ca.pem"))
+        );
+        assert_eq!(
             args.policies,
             DefaultPoliciesArgs {
-                default: RuntimeContainerPolicy::Reject,
+                default: DefaultContainerPolicy::Reject,
             }
         );
 
-        let _service = ImagePolicyService::new(args.policies.default);
+        let _service = ImagePolicyService::with_truststore(args.policies.default, None);
     }
 }

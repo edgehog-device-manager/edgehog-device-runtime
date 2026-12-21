@@ -24,6 +24,7 @@ use edgehog_containers::requests::ContainerRequest;
 use edgehog_containers::service::Service;
 use edgehog_containers::service::events::{ContainerEvent, EventError, ServiceHandle};
 use edgehog_containers::service::image_policy::ImagePolicyService;
+use edgehog_containers::service::sigstore::TrustStore;
 use edgehog_containers::store::StateStore;
 use edgehog_containers::{Docker, events::RuntimeListener};
 use edgehog_store::db;
@@ -81,7 +82,32 @@ pub(crate) async fn setup<D>(
 where
     D: Client + PropAccess + Clone + Send + Sync + 'static,
 {
-    let policies = ImagePolicyService::new(config.policies.default);
+    let truststore = match &config.truststore {
+        Some(path) => match TrustStore::from_file(path).await {
+            Ok(ts) => Some(ts),
+            Err(error) => {
+                error!(
+                    error = format!("{:#}", eyre::Report::new(error)),
+                    truststore = %path.display(),
+                    "couldn't load container truststore bundle"
+                );
+
+                if config.required {
+                    return Err(eyre!(
+                        "container runtime is required, but couldn't load truststore {}",
+                        path.display()
+                    ));
+                } else {
+                    debug!("container runtime not required in config");
+
+                    return Ok(None);
+                }
+            }
+        },
+        None => None,
+    };
+
+    let policies = ImagePolicyService::with_truststore(config.policies.default, truststore);
     let housekeeping = config.housekeeping;
 
     // Try to connect to docker or fail.
