@@ -1162,6 +1162,11 @@ mod tests {
     use crate::network::{Network, NetworkId};
     use crate::properties::deployment::DeploymentStatus;
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
+    use crate::properties::network::tests::{
+        expect_available_network_send, expect_available_network_send_status,
+        expect_available_network_unset,
+    };
+    use crate::properties::network::{AvailableNetwork, AvailableNetworkStatus};
     use crate::properties::network_options::AvailableNetworkOptionsStatus;
     use crate::properties::secret::SecretStatus as PropertySecretStatus;
     use crate::properties::secret::tests::{
@@ -1359,17 +1364,7 @@ mod tests {
         device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
-        let endpoint = format!("/{id}/created");
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(endpoint.clone()),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_network_send_status(device, seq, &id, AvailableNetworkStatus::Received);
 
         client
             .expect_inspect_network()
@@ -1378,16 +1373,7 @@ mod tests {
             .with(predicate::eq(id.to_string()), predicate::always())
             .returning(|_, _| Err(not_found_response()));
 
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(endpoint),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_network_send_status(device, seq, &id, AvailableNetworkStatus::Missing);
     }
 
     fn expect_other_res(
@@ -2019,16 +2005,12 @@ mod tests {
             .with(predicate::eq(network.id.to_string()), predicate::always())
             .returning(|_, _| Err(not_found_response()));
 
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(format!("/{}/created", network.id)),
-                predicate::eq(AstarteData::from(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_network_send_status(
+            &mut device,
+            &mut seq,
+            &network.id.0,
+            AvailableNetworkStatus::Missing,
+        );
 
         client
             .expect_create_network()
@@ -2038,18 +2020,34 @@ mod tests {
                 let net_id = network.id.to_string();
                 move |opt| opt.name == net_id.clone()
             })
-            .returning(|_| Ok(Default::default()));
+            .returning(|_| {
+                Ok(bollard::models::NetworkCreateResponse {
+                    id: "local-network-id".to_string(),
+                    warning: String::new(),
+                })
+            });
 
-        device
-            .expect_set_property()
+        let created_network_inspect = bollard::models::NetworkInspect {
+            id: Some("local-network-id".to_string()),
+            ..Default::default()
+        };
+
+        client
+            .expect_inspect_network()
             .once()
             .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(format!("/{}/created", network.id)),
-                predicate::eq(AstarteData::from(true)),
-            )
-            .returning(|_, _, _| Ok(()));
+            .with(predicate::eq("local-network-id"), predicate::always())
+            .returning({
+                let created_network_inspect = created_network_inspect.clone();
+                move |_, _| Ok(created_network_inspect.clone())
+            });
+
+        expect_available_network_send(
+            &mut device,
+            &mut seq,
+            &AvailableNetwork::with_inspect(&network.id.0, created_network_inspect),
+            AvailableNetworkStatus::Present,
+        );
 
         let stored_file = tempdir.path().join("stored_file");
         tokio::fs::write(&stored_file, "Hello world!")
@@ -2594,26 +2592,14 @@ mod tests {
             .with(predicate::eq(network.id.to_string()), predicate::always())
             .returning(|_, _| Err(not_found_response()));
 
-        device
-            .expect_set_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(format!("/{}/created", network.id)),
-                predicate::eq(AstarteData::Boolean(false)),
-            )
-            .returning(|_, _, _| Ok(()));
+        expect_available_network_send_status(
+            &mut device,
+            &mut seq,
+            &network.id.0,
+            AvailableNetworkStatus::Missing,
+        );
 
-        device
-            .expect_unset_property()
-            .once()
-            .in_sequence(&mut seq)
-            .with(
-                predicate::eq("io.edgehog.devicemanager.apps.AvailableNetworks"),
-                predicate::eq(format!("/{}/created", network.id)),
-            )
-            .returning(|_, _| Ok(()));
+        expect_available_network_unset(&mut device, &mut seq, &network.id.0);
 
         expect_fetch_image(
             image.id.0,
