@@ -31,6 +31,7 @@ pub(crate) mod device_request;
 pub(crate) mod env_file;
 pub(crate) mod file_bind;
 pub(crate) mod image;
+pub mod image_policy;
 pub(crate) mod network;
 pub(crate) mod network_options;
 pub(crate) mod secret;
@@ -148,6 +149,8 @@ pub(crate) trait AvailableProp {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fmt::Display;
+
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use mockall::predicate;
 
@@ -157,7 +160,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
         data: T,
     ) where
@@ -179,7 +182,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
     ) {
         client
@@ -197,7 +200,7 @@ pub(crate) mod tests {
         client: &mut MockDeviceClient,
         seq: &mut Sequence,
         interface: &'static str,
-        id: &Uuid,
+        id: &impl Display,
         field: &str,
         data: Option<T>,
     ) where

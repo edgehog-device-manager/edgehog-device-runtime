@@ -233,6 +233,7 @@ zbus = { workspace = true, default-features = false, features = ["p2p"] }
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"], optional = true }
 
 [workspace.dependencies]
+aho-corasick = "1.1.5"
 astarte-device-sdk = { version = "0.16.0-alpha.3", default-features = false, features = ["sqlite-trace"] }
 astarte-device-sdk-mock = "0.16.0-alpha.3"
 astarte-device-tls = { version = "0.16.0-alpha.3", default-features = false }

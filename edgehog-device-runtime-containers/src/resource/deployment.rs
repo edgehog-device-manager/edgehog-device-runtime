@@ -113,6 +113,7 @@ mod tests {
     };
     use crate::requests::deployment::CreateDeployment;
     use crate::requests::{ReqUuid, VecReqUuid};
+    use crate::service::image_policy::ImagePolicyService;
     use crate::store::StateStore;
 
     use super::*;
@@ -122,6 +123,7 @@ mod tests {
         client: Docker,
         device: MockDeviceClient,
         store: StateStore,
+        policies: ImagePolicyService,
         id: Uuid,
     }
 
@@ -146,6 +148,7 @@ mod tests {
             client,
             device,
             store,
+            policies: ImagePolicyService::default(),
             id,
         }
     }
@@ -168,6 +171,7 @@ mod tests {
             device: &mut fixture.device,
             client: &fixture.client,
             store_dir: fixture.tempdir.path(),
+            policies: &fixture.policies,
         };
 
         Deployment::publish(&mut ctx).await.unwrap();
@@ -193,6 +197,7 @@ mod tests {
             device: &mut fixture.device,
             client: &fixture.client,
             store_dir: fixture.tempdir.path(),
+            policies: &fixture.policies,
         };
 
         Deployment::unset(&mut ctx).await.unwrap();

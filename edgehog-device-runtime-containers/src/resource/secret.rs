@@ -117,6 +117,7 @@ mod tests {
         expect_available_secret_send_status, expect_available_secret_unset,
     };
     use crate::requests::secret::tests::create_secret_req;
+    use crate::service::image_policy::ImagePolicyService;
     use crate::store::StateStore;
 
     use super::*;
@@ -139,12 +140,14 @@ mod tests {
 
         expect_available_secret_send_status(&mut device, &mut seq, &id, PropertyStatus::Received);
 
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         SecretResource::publish(&mut ctx).await.unwrap();
@@ -168,12 +171,14 @@ mod tests {
 
         expect_available_secret_unset(&mut device, &mut seq, &id);
 
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         SecretResource::unset(&mut ctx).await.unwrap();
@@ -194,12 +199,14 @@ mod tests {
         let id = secret.id.0;
         store.create_secret(secret).await.unwrap();
 
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         SecretResource::check(&mut ctx).await.unwrap();
@@ -219,12 +226,14 @@ mod tests {
         let id = Uuid::new_v4();
         expect_available_secret_send_status(&mut device, &mut seq, &id, PropertyStatus::Error);
 
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         let err = SecretResource::check(&mut ctx).await.unwrap_err();
@@ -265,12 +274,14 @@ mod tests {
             PropertyStatus::Error,
         );
 
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id: secret_id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         let err = SecretResource::check(&mut ctx).await.unwrap_err();
@@ -304,12 +315,14 @@ mod tests {
         store.delete_secret_ref(secret_ref.id.0).await.unwrap();
 
         // No device expectations: clean_up on Missing secret must not unset Astarte property
+        let policies = ImagePolicyService::default();
         let mut ctx = Context {
             id: secret_id,
             store: &mut store,
             device: &mut device,
             client: &client,
             store_dir: tempdir.path(),
+            policies: &policies,
         };
 
         SecretResource::clean_up(&mut ctx).await.unwrap();
