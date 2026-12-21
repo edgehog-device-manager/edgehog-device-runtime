@@ -21,12 +21,16 @@
 use std::collections::HashMap;
 
 use astarte_device_sdk::IntoAstarteObject;
+use astarte_device_sdk::types::Double;
+use tracing::{error, instrument};
 
 use super::Metric;
 
 #[derive(Debug, Clone, PartialEq, IntoAstarteObject)]
 #[astarte_object(rename_all = "camelCase")]
 pub(crate) struct ContainerMemory {
+    #[astarte_object(required = false)]
+    usage_percentage: Option<Double>,
     usage: i64,
     max_usage: i64,
     failcnt: i64,
@@ -38,9 +42,46 @@ impl Metric for ContainerMemory {
     const METRIC_NAME: &'static str = "container memory";
 }
 
+#[instrument(skip_all)]
+fn calculate_usage_percentage(value: &bollard::models::ContainerMemoryStats) -> Option<Double> {
+    let available_memory = value.limit?;
+    let usage = value.usage?;
+
+    if available_memory == 0 {
+        return Double::try_from(0.0).ok();
+    }
+
+    // Check "total_inactive_file" (cgroups v1) before "inactive_file" (cgroups v2), since v1 also exposes "inactive_file".
+    // this avoids using the "cache" field as newer versions of Docker are doing.
+    // https://github.com/docker-archive/docker-ce/blob/44a430f4c43e61c95d4e9e9fd6a0573fa113a119/components/cli/cli/command/container/stats_helpers.go#L239
+    let cache = value
+        .stats
+        .as_ref()
+        .and_then(|stats| {
+            stats
+                .get("total_inactive_file")
+                .or_else(|| stats.get("inactive_file"))
+        })
+        .copied()
+        .unwrap_or_default();
+
+    let used_memory = usage.saturating_sub(cache);
+    let percentage = (used_memory as f64 / available_memory as f64) * 100.0;
+
+    Double::try_from(percentage)
+        .inspect_err(|error| {
+            error!(
+                %error,
+                percentage, "couldn't convert memory usage percentage to double"
+            )
+        })
+        .ok()
+}
+
 impl From<&bollard::models::ContainerMemoryStats> for ContainerMemory {
     fn from(value: &bollard::models::ContainerMemoryStats) -> Self {
         Self {
+            usage_percentage: calculate_usage_percentage(value),
             usage: value
                 .usage
                 .unwrap_or_default()
@@ -117,6 +158,7 @@ mod tests {
         let result = ContainerMemory::from(&bollard_stats);
 
         let expected = ContainerMemory {
+            usage_percentage: Some(Double::try_from(25.0).unwrap()),
             usage: 1024,
             max_usage: 2048,
             failcnt: 5,
@@ -139,6 +181,7 @@ mod tests {
         let result = ContainerMemory::from(&bollard_stats);
 
         let expected = ContainerMemory {
+            usage_percentage: None,
             usage: 0,
             max_usage: 0,
             failcnt: 0,
@@ -161,6 +204,7 @@ mod tests {
         let result = ContainerMemory::from(&bollard_stats);
 
         let expected = ContainerMemory {
+            usage_percentage: Some(Double::try_from(100.0).unwrap()),
             usage: i64::MAX,
             max_usage: i64::MAX,
             failcnt: i64::MAX,
@@ -170,8 +214,126 @@ mod tests {
         assert_eq!(result, expected);
     }
 
+    #[test]
+    fn from_bollard_should_calculate_usage_percentage_cgroups_v1() {
+        let stats = HashMap::from([
+            ("total_inactive_file".to_string(), 1024),
+            ("inactive_file".to_string(), 512),
+            ("cache".to_string(), 2048),
+        ]);
+        let bollard_stats = bollard::models::ContainerMemoryStats {
+            usage: Some(2048),
+            limit: Some(4096),
+            stats: Some(stats),
+            ..Default::default()
+        };
+
+        let result = ContainerMemory::from(&bollard_stats);
+
+        assert_eq!(result.usage_percentage.unwrap(), 25.0);
+    }
+
+    #[test]
+    fn from_bollard_should_calculate_usage_percentage_cgroups_v2() {
+        let stats = HashMap::from([("inactive_file".to_string(), 1024)]);
+        let bollard_stats = bollard::models::ContainerMemoryStats {
+            usage: Some(2048),
+            limit: Some(4096),
+            stats: Some(stats),
+            ..Default::default()
+        };
+
+        let result = ContainerMemory::from(&bollard_stats);
+
+        assert_eq!(result.usage_percentage.unwrap(), 25.0);
+    }
+
+    #[test]
+    fn from_bollard_should_saturate_usage_percentage_when_cache_exceeds_usage() {
+        for key in ["total_inactive_file", "inactive_file"] {
+            let stats = HashMap::from([(key.to_string(), 2048)]);
+            let bollard_stats = bollard::models::ContainerMemoryStats {
+                usage: Some(1024),
+                limit: Some(4096),
+                stats: Some(stats),
+                ..Default::default()
+            };
+
+            let result = ContainerMemory::from(&bollard_stats);
+
+            assert_eq!(result.usage_percentage.unwrap(), 0.0);
+        }
+    }
+
+    #[test]
+    fn from_bollard_should_calculate_usage_percentage_over_4gib() {
+        let gib = 1024 * 1024 * 1024;
+        let bollard_stats = bollard::models::ContainerMemoryStats {
+            usage: Some(8 * gib),
+            limit: Some(16 * gib),
+            ..Default::default()
+        };
+
+        let result = ContainerMemory::from(&bollard_stats);
+
+        assert_eq!(result.usage_percentage.unwrap(), 50.0);
+    }
+
+    #[test]
+    fn from_bollard_should_return_zero_percentage_when_limit_is_zero() {
+        let bollard_stats = bollard::models::ContainerMemoryStats {
+            usage: Some(1024),
+            limit: Some(0),
+            ..Default::default()
+        };
+
+        let result = ContainerMemory::from(&bollard_stats);
+
+        assert_eq!(result.usage_percentage.unwrap(), 0.0);
+    }
+
     #[tokio::test]
     async fn should_send_stats() {
+        let mut client = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        let id = Uuid::new_v4();
+        let timestamp = Timestamp::now();
+
+        client
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.stats.ContainerMemory"),
+                predicate::eq(format!("/{id}")),
+                predicate::eq(AstarteObject::from_iter(
+                    [
+                        ("usagePercentage", AstarteData::try_from(25.0).unwrap()),
+                        ("usage", AstarteData::LongInteger(1024)),
+                        ("maxUsage", AstarteData::LongInteger(2048)),
+                        ("failcnt", AstarteData::LongInteger(5)),
+                        ("limit", AstarteData::LongInteger(4096)),
+                    ]
+                    .map(|(k, v)| (k.to_string(), v)),
+                )),
+                predicate::eq(timestamp),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let stats = ContainerMemory {
+            usage_percentage: Some(Double::try_from(25.0).unwrap()),
+            usage: 1024,
+            max_usage: 2048,
+            failcnt: 5,
+            limit: 4096,
+        };
+
+        stats.send(&id, &mut client, &timestamp).await;
+    }
+
+    #[tokio::test]
+    async fn should_send_stats_without_usage_percentage() {
         let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
@@ -199,6 +361,7 @@ mod tests {
             .returning(|_, _, _, _| Ok(()));
 
         let stats = ContainerMemory {
+            usage_percentage: None,
             usage: 1024,
             max_usage: 2048,
             failcnt: 5,
