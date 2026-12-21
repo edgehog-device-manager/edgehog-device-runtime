@@ -3778,4 +3778,939 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[tokio::test]
+    async fn should_delete_deployment_with_externally_removed_container() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+        use edgehog_store::models::containers::container::ContainerStatus as StoreContainerStatus;
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        // Container has stale local_id; both local_id and UUID name return 404
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("stale-local-id"), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(container.id.to_string()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &AvailableContainer::new(&container.id),
+            ContainerStatus::Missing,
+        );
+        expect_available_container_unset(&mut device, &mut seq, &container.id);
+
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&Uuid::from(image.id)),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_unset(&mut device, &mut seq, &Uuid::from(image.id));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image.clone()).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_local_id(container.id.0, Some("stale-local-id".to_string()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_status(container.id.0, StoreContainerStatus::Running)
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        service.delete(deployment_id).await;
+
+        assert!(
+            !service
+                .store
+                .check_container_exists(container.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .find_image(image.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_deployment_with_created_container_and_missing_secret() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+        use edgehog_store::models::containers::container::ContainerStatus as StoreContainerStatus;
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let secret_id = Uuid::new_v4();
+        let secret_ref = create_secret_ref_req(container.id.0, deployment_id, secret_id);
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let running_inspect = bollard::models::ContainerInspectResponse {
+            id: Some("local-container-id".to_string()),
+            image: Some(
+                "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"
+                    .to_string(),
+            ),
+            restart_count: Some(0),
+            state: Some(bollard::models::ContainerState {
+                status: Some(bollard::models::ContainerStateStatusEnum::RUNNING),
+                exit_code: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let running_prop = AvailableContainer::with_inspect(&container.id, &running_inspect);
+
+        // Even though secret is Missing, container has local_id so runtime removal must run
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .return_once(move |_, _| Ok(running_inspect));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &running_prop,
+            ContainerStatus::Running,
+        );
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container.id,
+            ContainerStatus::Stopping,
+        );
+
+        client
+            .expect_stop_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| Ok(StopContainerResult::Stopped));
+
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container.id,
+            ContainerStatus::Deleting,
+        );
+
+        client
+            .expect_remove_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| Ok(()));
+
+        expect_available_secret_ref_unset(&mut device, &mut seq, &secret_ref.id.0);
+        expect_available_container_unset(&mut device, &mut seq, &container.id);
+
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&Uuid::from(image.id)),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_unset(&mut device, &mut seq, &Uuid::from(image.id));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image.clone()).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_local_id(container.id.0, Some("local-container-id".to_string()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_status(container.id.0, StoreContainerStatus::Running)
+            .await
+            .unwrap();
+        service
+            .store
+            .create_secret_ref(secret_ref.clone())
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        service.delete(deployment_id).await;
+
+        assert!(!service.store.is_secret_missing(secret_id).await.unwrap());
+        assert!(
+            service
+                .store
+                .find_secret_ref(secret_ref.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !service
+                .store
+                .check_container_exists(container.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .find_image(image.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_deployment_when_container_disappears_during_stop() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+        use edgehog_store::models::containers::container::ContainerStatus as StoreContainerStatus;
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let running_inspect = bollard::models::ContainerInspectResponse {
+            id: Some("local-container-id".to_string()),
+            image: Some(
+                "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"
+                    .to_string(),
+            ),
+            restart_count: Some(0),
+            state: Some(bollard::models::ContainerState {
+                status: Some(bollard::models::ContainerStateStatusEnum::RUNNING),
+                exit_code: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let running_prop = AvailableContainer::with_inspect(&container.id, &running_inspect);
+
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .return_once(move |_, _| Ok(running_inspect));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &running_prop,
+            ContainerStatus::Running,
+        );
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container.id,
+            ContainerStatus::Stopping,
+        );
+
+        client
+            .expect_stop_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        // remove_container must not be called after stop returns 404
+        expect_available_container_unset(&mut device, &mut seq, &container.id);
+
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&Uuid::from(image.id)),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_unset(&mut device, &mut seq, &Uuid::from(image.id));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image.clone()).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_local_id(container.id.0, Some("local-container-id".to_string()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_status(container.id.0, StoreContainerStatus::Running)
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        service.delete(deployment_id).await;
+
+        assert!(
+            !service
+                .store
+                .check_container_exists(container.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .find_image(image.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_delete_deployment_when_removal_already_in_progress() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+        use bollard::errors::Error as BollardError;
+        use edgehog_store::models::containers::container::ContainerStatus as StoreContainerStatus;
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Deleting")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let running_inspect = bollard::models::ContainerInspectResponse {
+            id: Some("local-container-id".to_string()),
+            image: Some(
+                "sha256:d2c94e258dcb3c5ac2798d32e1249e42ef01cba4841c2234249495f87264ac5a"
+                    .to_string(),
+            ),
+            restart_count: Some(0),
+            state: Some(bollard::models::ContainerState {
+                status: Some(bollard::models::ContainerStateStatusEnum::RUNNING),
+                exit_code: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let running_prop = AvailableContainer::with_inspect(&container.id, &running_inspect);
+
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .return_once(move |_, _| Ok(running_inspect));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &running_prop,
+            ContainerStatus::Running,
+        );
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container.id,
+            ContainerStatus::Stopping,
+        );
+
+        client
+            .expect_stop_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| Ok(StopContainerResult::Stopped));
+
+        expect_available_container_send_status(
+            &mut device,
+            &mut seq,
+            &container.id,
+            ContainerStatus::Deleting,
+        );
+
+        client
+            .expect_remove_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| {
+                Err(BollardError::DockerResponseServerError {
+                    status_code: 409,
+                    message: "removal of container local-container-id is already in progress"
+                        .to_string(),
+                })
+            });
+
+        // wait_for_removal polls inspect until 404
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq("local-container-id"), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(container.id.to_string()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_container_unset(&mut device, &mut seq, &container.id);
+
+        client
+            .expect_inspect_image()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(image.reference.clone()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_image_send(
+            &mut device,
+            &mut seq,
+            AvailableImage::new(&Uuid::from(image.id)),
+            AvailableImageStatus::Missing,
+        );
+        expect_available_image_unset(&mut device, &mut seq, &Uuid::from(image.id));
+
+        device
+            .expect_unset_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+            )
+            .returning(|_, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image.clone()).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_local_id(container.id.0, Some("local-container-id".to_string()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_status(container.id.0, StoreContainerStatus::Running)
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        service.delete(deployment_id).await;
+
+        assert!(
+            !service
+                .store
+                .check_container_exists(container.id.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .store
+                .find_image(image.id.0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .store
+                .load_deployment_containers(deployment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn should_stop_deployment_when_container_never_created() {
+        use crate::requests::deployment::CreateDeployment;
+        use crate::requests::{ReqUuid, VecReqUuid};
+        use edgehog_store::models::containers::container::ContainerStatus as StoreContainerStatus;
+
+        let tempdir = TempDir::new().unwrap();
+
+        let deployment_id = Uuid::new_v4();
+        let image = create_image_req(deployment_id);
+        let network = create_network_req(deployment_id);
+        let volume = create_volume_req(deployment_id);
+        let device_mapping = create_device_mapping_req(deployment_id);
+        let device_request = create_device_request(deployment_id);
+        let file_bind = create_file_bind_req(deployment_id);
+        let env_file = create_env_file_req(deployment_id);
+
+        let mut container = create_container_req(
+            deployment_id,
+            &image,
+            &volume,
+            &network,
+            &device_mapping,
+            &device_request,
+            &file_bind,
+            &env_file,
+        );
+        container.network_ids = None;
+        container.volume_ids = None;
+        container.device_mapping_ids = None;
+        container.device_request_ids = None;
+        container.file_bind_ids = None;
+        container.env_file_ids = None;
+
+        let mut client = Docker::connect().await.unwrap();
+        let mut device = MockDeviceClient::new();
+        let mut seq = Sequence::new();
+
+        device
+            .expect_clone()
+            .once()
+            .in_sequence(&mut seq)
+            .returning(MockDeviceClient::new);
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Stopping")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        client
+            .expect_inspect_container()
+            .once()
+            .in_sequence(&mut seq)
+            .with(predicate::eq(container.id.to_string()), predicate::always())
+            .returning(|_, _| Err(not_found_response()));
+
+        expect_available_container_send(
+            &mut device,
+            &mut seq,
+            &AvailableContainer::new(&container.id),
+            ContainerStatus::Missing,
+        );
+
+        device
+            .expect_set_property()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.AvailableDeployments"),
+                predicate::eq(format!("/{deployment_id}/status")),
+                predicate::eq(AstarteData::from(DeploymentStatus::Stopped.to_string())),
+            )
+            .returning(|_, _, _| Ok(()));
+
+        device
+            .expect_send_object_with_timestamp()
+            .once()
+            .in_sequence(&mut seq)
+            .with(
+                predicate::eq("io.edgehog.devicemanager.apps.DeploymentEvent"),
+                predicate::eq(format!("/{deployment_id}")),
+                predicate::eq(AstarteObject::from_iter([
+                    ("status".to_string(), AstarteData::from("Stopped")),
+                    ("message".to_string(), AstarteData::from("")),
+                    (
+                        "addInfo".to_string(),
+                        AstarteData::from(Vec::<String>::new()),
+                    ),
+                ])),
+                predicate::always(),
+            )
+            .returning(|_, _, _, _| Ok(()));
+
+        let (mut service, _handle, _events) = mock_service(&tempdir, client, device).await;
+
+        service.store.create_image(image).await.unwrap();
+        service
+            .store
+            .create_container(Box::new(container.clone()))
+            .await
+            .unwrap();
+        service
+            .store
+            .update_container_status(container.id.0, StoreContainerStatus::Published)
+            .await
+            .unwrap();
+        service
+            .store
+            .create_deployment(CreateDeployment {
+                id: ReqUuid(deployment_id),
+                containers: VecReqUuid(vec![container.id]),
+            })
+            .await
+            .unwrap();
+
+        service.stop(deployment_id).await;
+
+        assert!(
+            service
+                .store
+                .load_containers_in_state(vec![StoreContainerStatus::Stopped])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

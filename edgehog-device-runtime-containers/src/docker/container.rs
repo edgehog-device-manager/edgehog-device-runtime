@@ -76,6 +76,24 @@ pub enum ContainerError {
     Image,
 }
 
+/// Outcome of a Docker container removal call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoveStatus {
+    /// Container was removed by this call.
+    Removed,
+    /// Container was not found (HTTP 404).
+    NotFound,
+    /// Container removal was already in progress (HTTP 409).
+    InProgress,
+}
+
+fn is_removal_in_progress(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("already in progress")
+        || lower.contains("being removed")
+        || lower.contains("marked for removal")
+}
+
 /// Identifies a container univocally.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContainerId {
@@ -149,6 +167,8 @@ impl ContainerId {
             if response.is_some() {
                 return Ok(response);
             }
+
+            self.id = None;
         }
         // Use a variable to circumvent a bug in clippy
         let name = self.name_as_str().to_string();
@@ -196,7 +216,7 @@ impl ContainerId {
     ///
     /// See the [Docker API reference](https://docs.docker.com/engine/api/v1.43/#tag/Container/operation/ContainerDelete)
     #[instrument(skip_all)]
-    pub(crate) async fn remove(&self, client: &Client) -> Result<Option<()>, ContainerError> {
+    pub(crate) async fn remove(&self, client: &Client) -> Result<RemoveStatus, ContainerError> {
         debug!("deleting {}", self);
 
         let opts = RemoveContainerOptions {
@@ -209,16 +229,24 @@ impl ContainerId {
         let res = client.remove_container(self.container(), Some(opts)).await;
 
         match res {
-            Ok(()) => Ok(Some(())),
+            Ok(()) => Ok(RemoveStatus::Removed),
             Err(BollardError::DockerResponseServerError {
                 status_code: 404,
                 message,
             }) => {
                 warn!("container not found: {message}");
 
-                Ok(None)
+                Ok(RemoveStatus::NotFound)
             }
-            Err(err) => return Err(ContainerError::Remove(err)),
+            Err(BollardError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) if is_removal_in_progress(&message) => {
+                debug!("container removal already in progress: {message}");
+
+                Ok(RemoveStatus::InProgress)
+            }
+            Err(err) => Err(ContainerError::Remove(err)),
         }
     }
 
@@ -247,7 +275,15 @@ impl ContainerId {
 
                 Ok(None)
             }
-            Err(err) => return Err(ContainerError::Start(err)),
+            Err(BollardError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) if is_removal_in_progress(&message) => {
+                debug!("container is already being removed: {message}");
+
+                Ok(None)
+            }
+            Err(err) => Err(ContainerError::Stop(err)),
         }
     }
 
@@ -284,7 +320,15 @@ impl ContainerId {
 
                 Ok(None)
             }
-            Err(err) => return Err(ContainerError::Start(err)),
+            Err(BollardError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) if is_removal_in_progress(&message) => {
+                debug!("container is already being removed: {message}");
+
+                Ok(None)
+            }
+            Err(err) => Err(ContainerError::Stop(err)),
         }
     }
 
@@ -319,7 +363,15 @@ impl ContainerId {
 
                 Ok(None)
             }
-            Err(err) => return Err(ContainerError::Start(err)),
+            Err(BollardError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) if is_removal_in_progress(&message) => {
+                debug!("container is already being removed: {message}");
+
+                Ok(None)
+            }
+            Err(err) => Err(ContainerError::Stop(err)),
         }
     }
 }
@@ -1531,7 +1583,8 @@ pub(crate) mod tests {
 
         container.create(&docker).await.unwrap();
 
-        container.remove(&docker).await.unwrap();
+        let status = container.remove(&docker).await.unwrap();
+        assert_eq!(status, RemoveStatus::Removed);
     }
 
     #[tokio::test]
@@ -1558,7 +1611,140 @@ pub(crate) mod tests {
 
         let container = Container::new(name, "hello-world");
 
-        container.remove(&docker).await.unwrap();
+        let status = container.remove(&docker).await.unwrap();
+        assert_eq!(status, RemoveStatus::NotFound);
+    }
+
+    #[tokio::test]
+    async fn should_clear_stale_id_when_inspect_not_found() {
+        let name = Uuid::now_v7();
+
+        let docker = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            let mut mock = Client::new();
+            let mut seq = mockall::Sequence::new();
+
+            mock.expect_inspect_container()
+                .with(predicate::eq("stale-id"), predicate::eq(None))
+                .once()
+                .in_sequence(&mut seq)
+                .returning(move |_, _| Err(crate::tests::not_found_response()));
+
+            mock.expect_inspect_container()
+                .with(predicate::eq(name.to_string()), predicate::eq(None))
+                .once()
+                .in_sequence(&mut seq)
+                .returning(move |_, _| Err(crate::tests::not_found_response()));
+
+            mock
+        });
+
+        let mut container = ContainerId::new(Some("stale-id".to_string()), name);
+
+        let resp = container.inspect(&docker).await.unwrap();
+
+        assert!(resp.is_none());
+        assert_eq!(container.id, None);
+    }
+
+    #[tokio::test]
+    async fn should_remove_already_in_progress() {
+        let name = Uuid::now_v7();
+
+        let docker = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            let mut mock = Client::new();
+
+            mock.expect_remove_container()
+                .with(predicate::eq("id"), predicate::always())
+                .once()
+                .returning(move |_, _| {
+                    Err(BollardError::DockerResponseServerError {
+                        status_code: 409,
+                        message: "removal of container id is already in progress".to_string(),
+                    })
+                });
+
+            mock
+        });
+
+        let container = ContainerId::new(Some("id".to_string()), name);
+
+        let status = container.remove(&docker).await.unwrap();
+        assert_eq!(status, RemoveStatus::InProgress);
+    }
+
+    #[tokio::test]
+    async fn should_fail_remove_on_other_conflict() {
+        let name = Uuid::now_v7();
+
+        let docker = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            let mut mock = Client::new();
+
+            mock.expect_remove_container()
+                .with(predicate::eq("id"), predicate::always())
+                .once()
+                .returning(move |_, _| {
+                    Err(BollardError::DockerResponseServerError {
+                        status_code: 409,
+                        message: "You cannot remove a running container".to_string(),
+                    })
+                });
+
+            mock
+        });
+
+        let container = ContainerId::new(Some("id".to_string()), name);
+
+        let err = container.remove(&docker).await.unwrap_err();
+        assert!(matches!(err, ContainerError::Remove(_)));
+    }
+
+    #[tokio::test]
+    async fn should_stop_not_found_and_error_variant() {
+        let name = Uuid::now_v7();
+
+        let docker = docker_mock!(Client::connect_with_local_defaults().unwrap(), {
+            let mut mock = Client::new();
+            let mut seq = mockall::Sequence::new();
+
+            mock.expect_stop_container()
+                .with(predicate::eq("id"), predicate::always())
+                .once()
+                .in_sequence(&mut seq)
+                .returning(move |_, _| Err(crate::tests::not_found_response()));
+
+            mock.expect_stop_container()
+                .with(predicate::eq("id"), predicate::always())
+                .once()
+                .in_sequence(&mut seq)
+                .returning(move |_, _| {
+                    Err(BollardError::DockerResponseServerError {
+                        status_code: 409,
+                        message: "container id is marked for removal and cannot be started"
+                            .to_string(),
+                    })
+                });
+
+            mock.expect_stop_container()
+                .with(predicate::eq("id"), predicate::always())
+                .once()
+                .in_sequence(&mut seq)
+                .returning(move |_, _| {
+                    Err(BollardError::DockerResponseServerError {
+                        status_code: 500,
+                        message: "internal error".to_string(),
+                    })
+                });
+
+            mock
+        });
+
+        let container = ContainerId::new(Some("id".to_string()), name);
+
+        assert_eq!(container.stop(&docker).await.unwrap(), None);
+        assert_eq!(container.stop(&docker).await.unwrap(), None);
+
+        let err = container.stop(&docker).await.unwrap_err();
+        assert!(matches!(err, ContainerError::Stop(_)));
     }
 
     #[test]

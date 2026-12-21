@@ -24,7 +24,8 @@ use bollard::models::{ContainerInspectResponse, ContainerStateStatusEnum, Health
 use edgehog_store::models::containers::container::ContainerStatus;
 use tracing::{debug, error, instrument, trace, warn};
 
-use crate::container::Container;
+use crate::client::Client as DockerClient;
+use crate::container::{Container, ContainerId, RemoveStatus};
 use crate::events::DatastreamEvent;
 use crate::events::container::{ContainerEvent, ContainerEventStatus};
 use crate::properties::container::{AvailableContainer, ContainerStatus as PropertyStatus};
@@ -45,6 +46,8 @@ pub(crate) struct ContainerResource {
     ///
     /// We need to query the props only when creating the container.
     props_fetched: bool,
+    /// Set when the last inspect reported `REMOVING`.
+    removing: bool,
 }
 
 impl ContainerResource {
@@ -60,6 +63,7 @@ impl ContainerResource {
             env_files,
             secret_refs,
             props_fetched: false,
+            removing: false,
         }
     }
 
@@ -135,24 +139,13 @@ impl ContainerResource {
         Ok(())
     }
 
-    /// Returns true if the container exists
-    async fn update_status<D>(
-        &mut self,
+    async fn publish_inspect<D>(
         ctx: &mut Context<'_, D>,
-    ) -> Result<Option<ContainerInspectResponse>>
+        resp: Option<&ContainerInspectResponse>,
+    ) -> Result<Option<ContainerStateStatusEnum>>
     where
         D: Client + Send + Sync + 'static,
     {
-        let resp = self
-            .container
-            .inspect(ctx.client)
-            .await
-            .map_err(ResourceError::docker)?;
-
-        ctx.store
-            .update_container_local_id(ctx.id, self.container.id.id.clone())
-            .await?;
-
         let Some(inspect) = resp else {
             debug!("container deleted");
 
@@ -188,11 +181,159 @@ impl ContainerResource {
 
         debug!(%status);
 
-        AvailableContainer::with_inspect(&ctx.id, &inspect)
+        AvailableContainer::with_inspect(&ctx.id, inspect)
             .send(ctx.device, status)
             .await?;
 
-        Ok(Some(inspect))
+        Ok(Some(container_state))
+    }
+
+    async fn inspect_and_publish<D>(
+        container: &mut ContainerId,
+        ctx: &mut Context<'_, D>,
+    ) -> Result<(
+        Option<ContainerInspectResponse>,
+        Option<ContainerStateStatusEnum>,
+    )>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let resp = container
+            .inspect(ctx.client)
+            .await
+            .map_err(ResourceError::docker)?;
+
+        ctx.store
+            .update_container_local_id(ctx.id, container.id.clone())
+            .await?;
+
+        let state = Self::publish_inspect(ctx, resp.as_ref()).await?;
+
+        Ok((resp, state))
+    }
+
+    /// Returns the inspect response if the container exists with a valid state.
+    async fn update_status<D>(
+        &mut self,
+        ctx: &mut Context<'_, D>,
+    ) -> Result<Option<ContainerInspectResponse>>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let (resp, state) = Self::inspect_and_publish(&mut self.container.id, ctx).await?;
+        self.removing = state == Some(ContainerStateStatusEnum::REMOVING);
+
+        Ok(state.and(resp))
+    }
+
+    async fn wait_for_removal(container: &mut ContainerId, client: &DockerClient) -> Result<()> {
+        const MAX_ATTEMPTS: usize = 25;
+        let mut interval = tokio::time::interval(Duration::from_millis(200));
+
+        for _ in 0..MAX_ATTEMPTS {
+            interval.tick().await;
+
+            if container
+                .inspect(client)
+                .await
+                .map_err(ResourceError::docker)?
+                .is_none()
+            {
+                return Ok(());
+            }
+        }
+
+        warn!(%container, "timed out waiting for container removal to finish");
+
+        Ok(())
+    }
+
+    async fn delete_runtime<D>(container: &mut ContainerId, ctx: &mut Context<'_, D>) -> Result<()>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        AvailableContainer::new(&ctx.id)
+            .send_status(ctx.device, PropertyStatus::Stopping)
+            .await?;
+
+        if container
+            .stop(ctx.client)
+            .await
+            .map_err(ResourceError::docker)?
+            .is_none()
+        {
+            debug!("container not found or already being removed during stop");
+
+            return Ok(());
+        }
+
+        AvailableContainer::new(&ctx.id)
+            .send_status(ctx.device, PropertyStatus::Deleting)
+            .await?;
+
+        match container
+            .remove(ctx.client)
+            .await
+            .map_err(ResourceError::docker)?
+        {
+            RemoveStatus::Removed | RemoveStatus::NotFound => Ok(()),
+            RemoveStatus::InProgress => {
+                debug!("container removal already in progress, waiting for completion");
+
+                Self::wait_for_removal(container, ctx.client).await
+            }
+        }
+    }
+
+    async fn remove_by_local_id<D>(ctx: &mut Context<'_, D>, local_id: String) -> Result<()>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let mut container_id = ContainerId::new(Some(local_id), ctx.id);
+
+        let (_, Some(state)) = Self::inspect_and_publish(&mut container_id, ctx).await? else {
+            return Ok(());
+        };
+
+        if state == ContainerStateStatusEnum::REMOVING {
+            debug!("container is already being removed, waiting for completion");
+
+            Self::wait_for_removal(&mut container_id, ctx.client).await
+        } else {
+            Self::delete_runtime(&mut container_id, ctx).await
+        }
+    }
+
+    async fn stop_by_local_id<D>(ctx: &mut Context<'_, D>, local_id: String) -> Result<()>
+    where
+        D: Client + Send + Sync + 'static,
+    {
+        let mut container_id = ContainerId::new(Some(local_id), ctx.id);
+
+        if Self::inspect_and_publish(&mut container_id, ctx)
+            .await?
+            .1
+            .is_none()
+        {
+            return Ok(());
+        }
+
+        AvailableContainer::new(&ctx.id)
+            .send_status(ctx.device, PropertyStatus::Stopping)
+            .await?;
+
+        container_id
+            .stop(ctx.client)
+            .await
+            .map_err(ResourceError::docker)?;
+
+        Self::inspect_and_publish(&mut container_id, ctx).await?;
+
+        ctx.store
+            .update_container_status(ctx.id, ContainerStatus::Stopped)
+            .await?;
+
+        Ok(())
     }
 
     async fn fetch_props<D>(&mut self, ctx: &Context<'_, D>) -> Result<()>
@@ -248,27 +389,46 @@ impl ContainerResource {
     where
         D: Client + PropAccess + Send + Sync + 'static,
     {
-        let res = Self::fetch(&mut ctx).await.and_then(|opt| {
-            opt.ok_or(ResourceError::Missing {
-                id: ctx.id,
-                resource: "container",
-            })
-        });
-        let (state, mut resource) = Self::handle_error(&mut ctx, res).await?;
-
-        match state {
-            State::Missing => {
-                warn!("resource is missing, creating it");
-
-                let res = resource.create(&mut ctx).await;
-                Self::handle_error(&mut ctx, res).await?;
+        match Self::fetch(&mut ctx).await {
+            Ok(Some((State::Missing, _))) => {
+                debug!("container is missing, nothing to stop");
             }
-            State::Existing | State::Recreatable => {
+            Ok(Some((State::Existing | State::Recreatable, mut resource))) => {
                 debug!("resource found, stopping it");
 
                 let res = resource.stop_container(&mut ctx).await;
                 Self::handle_error(&mut ctx, res).await?;
             }
+            Ok(None) => {
+                if ctx.store.check_container_exists(ctx.id).await? {
+                    let Some(local_id) = ctx.store.load_container_local_id(ctx.id).await? else {
+                        debug!("container has missing resources, nothing to stop");
+
+                        return Ok(());
+                    };
+
+                    debug!(
+                        %local_id,
+                        "container has missing resources but was previously created, stopping in runtime"
+                    );
+
+                    let res = Self::stop_by_local_id(&mut ctx, local_id).await;
+                    Self::handle_error(&mut ctx, res).await?;
+
+                    return Ok(());
+                }
+
+                let id = ctx.id;
+                return Self::handle_error(
+                    &mut ctx,
+                    Err(ResourceError::Missing {
+                        id,
+                        resource: <Self as Create<D>>::RESOURCE_NAME,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => return Self::handle_error(&mut ctx, Err(error)).await,
         }
 
         Ok(())
@@ -367,25 +527,13 @@ where
     }
 
     async fn delete(&mut self, ctx: &mut Context<'_, D>) -> Result<()> {
-        AvailableContainer::new(&ctx.id)
-            .send_status(ctx.device, PropertyStatus::Stopping)
-            .await?;
+        if self.removing {
+            debug!("container is already being removed, waiting for completion");
 
-        self.container
-            .stop(ctx.client)
-            .await
-            .map_err(ResourceError::docker)?;
+            return Self::wait_for_removal(&mut self.container.id, ctx.client).await;
+        }
 
-        AvailableContainer::new(&ctx.id)
-            .send_status(ctx.device, PropertyStatus::Deleting)
-            .await?;
-
-        self.container
-            .remove(ctx.client)
-            .await
-            .map_err(ResourceError::docker)?;
-
-        Ok(())
+        Self::delete_runtime(&mut self.container.id, ctx).await
     }
 
     async fn remove(mut ctx: Context<'_, D>) -> Result<()> {
@@ -403,7 +551,19 @@ where
             },
             Ok(None) => {
                 if ctx.store.check_container_exists(ctx.id).await? {
-                    debug!("container has missing resources, skipping runtime removal");
+                    let Some(local_id) = ctx.store.load_container_local_id(ctx.id).await? else {
+                        debug!("container has missing resources, skipping runtime removal");
+
+                        return Ok(());
+                    };
+
+                    debug!(
+                        %local_id,
+                        "container has missing resources but was previously created, checking runtime"
+                    );
+
+                    let res = Self::remove_by_local_id(&mut ctx, local_id).await;
+                    Self::handle_error(&mut ctx, res).await?;
 
                     return Ok(());
                 }
