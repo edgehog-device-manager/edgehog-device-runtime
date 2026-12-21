@@ -24,6 +24,7 @@ use std::{
 
 use crate::repository::StateRepository;
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::io::AsyncWriteExt;
 use tracing::{debug, error};
 
 #[derive(thiserror::Error, Debug)]
@@ -81,12 +82,27 @@ where
     async fn write(&self, value: &T) -> Result<(), Self::Err> {
         let data_json = serde_json::to_string(value).map_err(FileStateError::Serialize)?;
 
-        tokio::fs::write(&self.path, &data_json)
+        let mut fs = tokio::fs::File::options()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&self.path)
             .await
             .map_err(|err| FileStateError::Write {
                 backtrace: err,
                 path: self.path.display().to_string(),
             })?;
+
+        fs.write_all(data_json.as_bytes())
+            .await
+            .map_err(|err| FileStateError::Write {
+                backtrace: err,
+                path: self.path.display().to_string(),
+            })?;
+        fs.sync_all().await.map_err(|err| FileStateError::Write {
+            backtrace: err,
+            path: self.path.display().to_string(),
+        })?;
 
         Ok(())
     }

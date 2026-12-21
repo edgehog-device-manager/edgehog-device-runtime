@@ -35,6 +35,8 @@ export E2E_API_URL=${E2E_API_URL:-https://api.$E2E_BASE_DOMAIN}
 export E2E_INTERFACE_DIR=${E2E_INTERFACE_DIR:-deps/interfaces}
 
 # Install interfaces
+
+echo "Interfaces path $(realpath "$E2E_INTERFACE_DIR")"
 astartectl realm-management interfaces sync --non-interactive "$E2E_INTERFACE_DIR"/*.json
 astartectl realm-management interfaces ls
 

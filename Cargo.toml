@@ -226,6 +226,9 @@ default-features = false
 features = ["tokio-multithread", "tracing", "object-manager", "proxy"]
 optional = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, default-features = false, features = ["p2p"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"], optional = true }
 

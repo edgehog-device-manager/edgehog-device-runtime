@@ -73,7 +73,6 @@ if [[ -z $toCopy ]]; then
     echo Nothing to check
     exit
 fi
-
 cp -v Cargo.toml Cargo.lock "$workingDir"
 
 echo "$toCopy" | while read -r file; do
