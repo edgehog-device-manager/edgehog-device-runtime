@@ -47,11 +47,7 @@ impl From<bollard::models::ContainerPidsStats> for ContainerProcesses {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::{
-        AstarteData, aggregate::AstarteObject, store::SqliteStore, transport::mqtt::Mqtt,
-    };
+    use astarte_device_sdk::{AstarteData, Timestamp, aggregate::AstarteObject};
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
     use pretty_assertions::assert_eq;
@@ -90,9 +86,9 @@ mod tests {
 
     #[tokio::test]
     async fn should_send_stats() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let id = Uuid::new_v4();
-        let timestamp = Utc::now();
+        let timestamp = Timestamp::now();
 
         let stat = ContainerProcesses {
             current: 42,

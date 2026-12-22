@@ -21,8 +21,7 @@ mod cli;
 #[cfg(all(feature = "zbus", target_os = "linux"))]
 mod dbus;
 
-use astarte_device_sdk::chrono::Utc;
-use astarte_device_sdk::{Client, IntoAstarteObject};
+use astarte_device_sdk::{Client, IntoAstarteObject, Timestamp};
 
 use crate::data::send_object_with_timestamp;
 use crate::telemetry::sender::TelemetryTask;
@@ -44,7 +43,7 @@ impl WifiScanResult {
     where
         C: Client,
     {
-        send_object_with_timestamp(client, INTERFACE, "/ap", self, Utc::now()).await;
+        send_object_with_timestamp(client, INTERFACE, "/ap", self, Timestamp::now()).await;
     }
 }
 
@@ -104,9 +103,6 @@ impl TelemetryTask for WifiScan {
 mod tests {
     use astarte_device_sdk::AstarteData;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
 
@@ -156,7 +152,7 @@ mod tests {
             ("rssi".to_string(), AstarteData::Integer(-80)),
         ]);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client

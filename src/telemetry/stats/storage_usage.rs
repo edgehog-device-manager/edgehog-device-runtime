@@ -16,8 +16,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use astarte_device_sdk::IntoAstarteObject;
-use astarte_device_sdk::chrono::Utc;
+use astarte_device_sdk::{IntoAstarteObject, Timestamp};
 use sysinfo::{Disk, Disks};
 use tracing::{debug, error};
 
@@ -81,7 +80,7 @@ impl TelemetryTask for StorageUsage {
     where
         C: Client + Send + Sync + 'static,
     {
-        let timestamp = Utc::now();
+        let timestamp = Timestamp::now();
         let disks = Disks::new_with_refreshed_list();
 
         let disks = disks.list().iter().filter_map(DiskUsage::parse);

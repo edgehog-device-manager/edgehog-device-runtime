@@ -20,10 +20,9 @@ use std::path::Path;
 
 use astarte_device_sdk::DeviceClient;
 use astarte_device_sdk::builder::DeviceBuilder;
-use astarte_device_sdk::pairing::api::PairingApi;
 use astarte_device_sdk::prelude::*;
 use astarte_device_sdk::store::SqliteStore;
-use astarte_device_sdk::transport::mqtt::{Credential, Mqtt, MqttArgs, MqttConfig};
+use astarte_device_sdk::transport::mqtt::{Credential, Mqtt, MqttArgs};
 use eyre::{Context, eyre};
 use serde::Deserialize;
 use tokio::task::JoinSet;
@@ -99,7 +98,7 @@ impl AstarteDeviceSdkConfigOptions {
         store: SqliteStore,
         store_dir: P,
         interface_dir: P,
-    ) -> eyre::Result<DeviceClient<Mqtt<SqliteStore, PairingApi>>>
+    ) -> eyre::Result<DeviceClient<Mqtt, SqliteStore>>
     where
         P: AsRef<Path>,
     {
@@ -107,21 +106,25 @@ impl AstarteDeviceSdkConfigOptions {
 
         let credentials_secret = self.credentials_secret(&device_id, &store_dir).await?;
 
-        let mut mqtt_cfg = MqttConfig::new(MqttArgs {
+        let mqtt_cfg = Mqtt::new(MqttArgs {
             realm: self.realm.clone(),
             device_id: device_id.clone(),
             credential: credentials_secret,
             pairing_url: self.pairing_url.clone(),
         });
 
-        if self.ignore_ssl {
-            mqtt_cfg = mqtt_cfg.ignore_ssl_errors();
-        }
-
-        let (client, connection) = DeviceBuilder::new()
+        let mut builder = DeviceBuilder::new()
             .interface_directory(interface_dir)?
             .writable_dir(store_dir)
-            .store(store)
+            .store(store);
+
+        if self.ignore_ssl {
+            builder = builder
+                .insecure_tls()
+                .wrap_err("couldn't configure insecure TLS")?;
+        }
+
+        let (client, connection) = builder
             .connection(mqtt_cfg)
             .build()
             .await

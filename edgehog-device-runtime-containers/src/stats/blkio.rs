@@ -90,12 +90,8 @@ impl Metric for ContainerBlkio {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::AstarteData;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk::{AstarteData, Timestamp};
     use astarte_device_sdk_mock::MockDeviceClient;
     use bollard::models::{ContainerBlkioStatEntry, ContainerBlkioStats};
     use mockall::predicate;
@@ -178,9 +174,9 @@ mod tests {
 
     #[tokio::test]
     async fn should_send_stats() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let id = Uuid::new_v4();
-        let timestamp = Utc::now();
+        let timestamp = Timestamp::now();
 
         let stats = ContainerBlkio {
             name: "io_serviced_recursive",

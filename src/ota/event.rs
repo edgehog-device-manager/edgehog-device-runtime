@@ -105,8 +105,7 @@ mod tests {
     use crate::controller::event::RuntimeEvent;
 
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{DeviceEvent, Value};
+    use astarte_device_sdk::{DeviceEvent, Timestamp, Value};
 
     #[test]
     fn should_convert_ota_from_event() {
@@ -125,7 +124,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -153,7 +152,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();
@@ -181,7 +180,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();
@@ -206,7 +205,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         })
         .unwrap_err();

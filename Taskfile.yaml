@@ -28,7 +28,7 @@ set: [errexit, nounset, pipefail]
 
 vars:
   MAIN_CRATE: edgehog-device-runtime
-  MSRV: 1.88
+  MSRV: 1.89
 
 env:
   IS_CRATE:

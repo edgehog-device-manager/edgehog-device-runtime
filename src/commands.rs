@@ -75,8 +75,7 @@ pub(crate) async fn execute_command(cmd: Commands) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{DeviceEvent, Value};
+    use astarte_device_sdk::{DeviceEvent, Timestamp, Value};
 
     use crate::controller::event::RuntimeEvent;
 
@@ -89,7 +88,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Individual {
                 data: "Reboot".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

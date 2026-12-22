@@ -173,8 +173,7 @@ pub(crate) mod tests {
     use std::fmt::Display;
 
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
+    use astarte_device_sdk::{AstarteData, DeviceEvent, Timestamp, Value};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -196,7 +195,7 @@ pub(crate) mod tests {
             path: "/deployment".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }
@@ -223,7 +222,7 @@ pub(crate) mod tests {
             path: format!("/{id}/command"),
             data: Value::Individual {
                 data: "Start".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -240,7 +239,7 @@ pub(crate) mod tests {
             path: format!("/{id}/command"),
             data: Value::Individual {
                 data: "Stop".into(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -268,7 +267,7 @@ pub(crate) mod tests {
             path: "/deployment".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

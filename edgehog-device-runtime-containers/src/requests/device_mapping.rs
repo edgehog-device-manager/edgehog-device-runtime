@@ -47,8 +47,7 @@ pub(crate) mod tests {
 
     use std::fmt::Display;
 
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
+    use astarte_device_sdk::{AstarteData, DeviceEvent, Timestamp, Value};
     use pretty_assertions::assert_eq;
     use uuid::Uuid;
 
@@ -79,7 +78,7 @@ pub(crate) mod tests {
             path: "/deviceMapping".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

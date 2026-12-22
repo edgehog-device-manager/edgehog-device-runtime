@@ -47,14 +47,14 @@ version = "0.12.7"
 edition = "2024"
 homepage = "https://github.com/edgehog-device-manager/edgehog-device-runtime"
 license = "Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Edgehog Device Runtime is a portable middleware, that enables remote device management on Linux-based systems."
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [workspace.dependencies]
-astarte-device-sdk = "0.15.0"
-astarte-device-sdk-mock = "0.15.0"
+astarte-device-sdk = { version = "0.16.0-alpha.4", default-features = false, features = ["sqlite-trace"] }
+astarte-device-sdk-mock = "0.16.0-alpha.4"
 async-compression = "0.4.42"
 async-tar = { version = "0.6.0", default-features = false }
 async-trait = "0.1.89"
@@ -91,14 +91,14 @@ insta = "1.47.2"
 itertools = "0.15.0"
 minicbor = "2.2.2"
 minicbor-io = "0.23.0"
-mockall = "0.14.0"
+mockall = "0.15.0"
 pin-project = "1.1.13"
 pretty_assertions = "1.4.1"
 procfs = "0.18.0"
 reqwest = { version = "0.13.1", default-features = false }
 rstest = "0.26.1"
 # Version required by diesel
-rusqlite = "0.39.0"
+rusqlite = "0.40.0"
 rustc_version = "0.4.1"
 rustix = "1.1.4"
 rustls = "0.23.40"
@@ -259,6 +259,7 @@ message-hub = [
 ]
 # Preferred, use the platform certificate and TLS verifier.
 platform-verifier = [
+  "astarte-device-sdk/platform-verifier",
   "edgehog-tls?/platform-verifier",
   "edgehog-forwarder?/platform-verifier",
 ]
@@ -277,7 +278,7 @@ vendored = [
 ]
 # Uses the webpki-roots as a CA bundles
 webpki-roots = [
-  "astarte-device-sdk/webpki",
+  "astarte-device-sdk/webpki-roots",
   "edgehog-tls?/webpki-roots",
   "edgehog-forwarder?/webpki-roots",
 ]

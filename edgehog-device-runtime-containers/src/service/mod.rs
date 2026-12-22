@@ -900,9 +900,6 @@ mod tests {
     use std::vec;
 
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk::{AstarteData, FromEvent};
     use astarte_device_sdk_mock::MockDeviceClient;
     use astarte_device_sdk_mock::mockall::Sequence;
@@ -938,11 +935,8 @@ mod tests {
     async fn mock_service(
         tempdir: &TempDir,
         client: Docker,
-        device: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
-    ) -> (
-        Service<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        ServiceHandle<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-    ) {
+        device: MockDeviceClient,
+    ) -> (Service<MockDeviceClient>, ServiceHandle<MockDeviceClient>) {
         let db_file = tempdir.path().join("state.db");
         let db_file = db_file.to_str().unwrap();
 
@@ -961,7 +955,7 @@ mod tests {
         id: Uuid,
         reference: &str,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let image_path = format!("/{id}/pulled");
@@ -998,7 +992,7 @@ mod tests {
     fn expect_volume(
         id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let endpoint = format!("/{id}/created");
@@ -1035,7 +1029,7 @@ mod tests {
     fn expect_network(
         id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
     ) {
         let endpoint = format!("/{id}/created");
@@ -1073,7 +1067,7 @@ mod tests {
         id: Uuid,
         device_mapping_id: Uuid,
         seq: &mut Sequence,
-        device: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        device: &mut MockDeviceClient,
         client: &mut Docker,
         device_request_id: Uuid,
     ) {
@@ -1138,14 +1132,14 @@ mod tests {
         let reference = "docker.io/nginx:stable-alpine-slim";
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(id, reference, &mut seq, &mut device, &mut client);
 
@@ -1175,14 +1169,14 @@ mod tests {
         let deployment_id = Uuid::new_v4();
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_volume(id, &mut seq, &mut device, &mut client);
 
@@ -1219,14 +1213,14 @@ mod tests {
         let deployment_id = Uuid::new_v4();
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_network(id, &mut seq, &mut device, &mut client);
 
@@ -1268,14 +1262,14 @@ mod tests {
         let reference = "docker.io/nginx:stable-alpine-slim";
 
         let mut client = Docker::connect().await.unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         expect_image(image_id, reference, &mut seq, &mut device, &mut client);
         expect_network(network_id, &mut seq, &mut device, &mut client);
@@ -1496,14 +1490,14 @@ mod tests {
 
             mock
         });
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         let image_path = format!("/{image_id}/pulled");
         device
@@ -1732,14 +1726,14 @@ mod tests {
 
             mock
         });
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         device
             .expect_clone()
             .once()
             .in_sequence(&mut seq)
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+            .returning(MockDeviceClient::new);
 
         let image_path = format!("/{image_id}/pulled");
         device

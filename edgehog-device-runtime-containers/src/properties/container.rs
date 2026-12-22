@@ -87,9 +87,6 @@ impl From<ContainerStatus> for AstarteData {
 
 #[cfg(test)]
 mod tests {
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use mockall::predicate;
     use uuid::Uuid;
@@ -109,7 +106,7 @@ mod tests {
         for status in statuses {
             let container = AvailableContainer::new(&id);
 
-            let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+            let mut client = MockDeviceClient::new();
             let mut seq = Sequence::new();
 
             client
@@ -133,7 +130,7 @@ mod tests {
 
         let container = AvailableContainer::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client

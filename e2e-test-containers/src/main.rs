@@ -19,12 +19,11 @@
 use std::env::VarError;
 
 use astarte_device_sdk::{
-    DeviceClient, EventLoop,
+    Connection, DeviceClient,
     builder::DeviceBuilder,
-    pairing::api::PairingApi,
     rumqttc::tokio_rustls::rustls::crypto::aws_lc_rs,
     store::SqliteStore,
-    transport::mqtt::{Credential, Mqtt, MqttArgs, MqttConfig},
+    transport::mqtt::{Credential, Mqtt, MqttArgs},
 };
 use clap::Parser;
 use cli::AstarteConfig;
@@ -43,14 +42,13 @@ mod send;
 async fn connect(
     astarte: &AstarteConfig,
     tasks: &mut JoinSet<color_eyre::Result<()>>,
-) -> color_eyre::Result<DeviceClient<Mqtt<SqliteStore, PairingApi>>> {
-    let mqtt_config = MqttConfig::new(MqttArgs {
+) -> color_eyre::Result<DeviceClient<Mqtt, SqliteStore>> {
+    let mqtt_config = Mqtt::new(MqttArgs {
         realm: astarte.realm.clone(),
         device_id: astarte.device_id.clone(),
         credential: Credential::secret(astarte.credentials_secret.clone()),
         pairing_url: astarte.pairing_url.clone(),
-    })
-    .ignore_ssl_errors();
+    });
 
     let store = SqliteStore::options()
         .with_writable_dir(&astarte.store_dir)
@@ -60,6 +58,7 @@ async fn connect(
         .interface_directory(&astarte.interfaces_dir)?
         .writable_dir(&astarte.store_dir)
         .store(store)
+        .insecure_tls()?
         .connection(mqtt_config)
         .build()
         .await?;

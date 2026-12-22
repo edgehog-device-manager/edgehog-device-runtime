@@ -23,9 +23,6 @@ use crate::controller::actor::Actor;
 use crate::ota::event::{OtaOperation, OtaRequest};
 use astarte_device_sdk::AstarteData;
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::pairing::api::PairingApi;
-use astarte_device_sdk::store::SqliteStore;
-use astarte_device_sdk::transport::mqtt::Mqtt;
 use astarte_device_sdk_mock::MockDeviceClient;
 use eyre::eyre;
 use futures::{FutureExt, StreamExt};
@@ -51,9 +48,9 @@ where
     Ok(futures::stream::iter(iter.into_iter().map(Ok).collect::<Vec<_>>()).boxed())
 }
 
-impl OtaPublisher<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>> {
+impl OtaPublisher<MockDeviceClient> {
     fn mock_new(
-        client: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
+        client: MockDeviceClient,
         publisher_rx: mpsc::Receiver<OtaStatus>,
     ) -> JoinHandle<eyre::Result<()>> {
         let publisher = Self::new(client);
@@ -809,7 +806,7 @@ async fn ota_event_canceled() {
     let uuid = Uuid::new_v4();
     let cancel_token = CancellationToken::new();
 
-    let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+    let mut client = MockDeviceClient::new();
 
     client
         .expect_send_object_with_timestamp()
@@ -1097,7 +1094,7 @@ async fn ota_event_not_canceled() {
         uuid: uuid.into(),
     };
 
-    let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+    let mut client = MockDeviceClient::new();
 
     client
         .expect_send_object_with_timestamp()
@@ -1150,7 +1147,7 @@ async fn ota_event_not_canceled_empty() {
         uuid: uuid.into(),
     };
 
-    let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+    let mut client = MockDeviceClient::new();
 
     client
         .expect_send_object_with_timestamp()
@@ -1205,7 +1202,7 @@ async fn ota_event_not_canceled_different_uuid() {
         uuid: uuid.into(),
     };
 
-    let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+    let mut client = MockDeviceClient::new();
 
     client
         .expect_send_object_with_timestamp()
@@ -1341,7 +1338,7 @@ async fn ensure_pending_ota_is_done_ota_success() {
         .boxed()
     });
 
-    let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+    let mut client = MockDeviceClient::new();
     let mut seq = mockall::Sequence::new();
 
     client

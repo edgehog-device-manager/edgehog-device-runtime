@@ -441,9 +441,6 @@ impl TelemetryTasks {
 pub(crate) mod tests {
     use super::*;
 
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::MockDeviceClient;
     use event::TelemetryPeriod;
     use mockall::{Sequence, predicate};
@@ -461,12 +458,7 @@ pub(crate) mod tests {
         (dir, path)
     }
 
-    fn mock_telemetry(
-        client: MockDeviceClient<Mqtt<SqliteStore, PairingApi>>,
-    ) -> (
-        Telemetry<MockDeviceClient<Mqtt<SqliteStore, PairingApi>>>,
-        TempDir,
-    ) {
+    fn mock_telemetry(client: MockDeviceClient) -> (Telemetry<MockDeviceClient>, TempDir) {
         let (dir, path) = temp_dir();
 
         (
@@ -493,7 +485,7 @@ pub(crate) mod tests {
 
         let (_dir, t_dir) = temp_dir();
 
-        let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let client = MockDeviceClient::new();
 
         let tel = Telemetry::from_config(
             client,
@@ -521,7 +513,7 @@ pub(crate) mod tests {
 
         let (_dir, t_dir) = temp_dir();
 
-        let client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let client = MockDeviceClient::new();
 
         let mut tel = Telemetry::from_config(
             client,
@@ -574,7 +566,7 @@ pub(crate) mod tests {
         }];
 
         let (_dir, t_dir) = temp_dir();
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -623,7 +615,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn send_initial_telemetry_success() {
         let client = {
-            let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+            let mut client = MockDeviceClient::new();
             let mut seq = Sequence::new();
 
             client

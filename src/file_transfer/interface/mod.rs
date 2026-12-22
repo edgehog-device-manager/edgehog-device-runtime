@@ -155,9 +155,8 @@ fn to_i64(unsigned: u64) -> i64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use astarte_device_sdk::DeviceEvent;
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::chrono::Utc;
+    use astarte_device_sdk::{DeviceEvent, Timestamp};
     use rstest::{fixture, rstest};
 
     use crate::file_transfer::interface::request::FileTransferRequest;
@@ -226,7 +225,7 @@ pub(crate) mod tests {
             path: "/request".to_string(),
             data: astarte_device_sdk::Value::Object {
                 data: data.clone(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
@@ -250,7 +249,7 @@ pub(crate) mod tests {
             path: "/request".to_string(),
             data: astarte_device_sdk::Value::Object {
                 data: data.clone(),
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 
