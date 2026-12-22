@@ -61,8 +61,8 @@ features are implemented.
 ## Configuration
 
 Edgehog Device Runtime can be configured using a [TOML](https://en.wikipedia.org/wiki/TOML) file
-located either in $PWD/edgehog-config.toml or /etc/edgehog/config.toml, or in a custom path, run
-`cargo run -- --help` for more information.
+located either in /etc/edgehog/config.toml, or a custom path via the `--config` argument, run `cargo
+run -- --help` for more information.
 
 ### Supported Astarte transport libraries
 
