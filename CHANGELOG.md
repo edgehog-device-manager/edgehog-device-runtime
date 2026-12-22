@@ -25,6 +25,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.8](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.12.7...v0.12.8) - 2026-12-22
+
+### Changed
+
+- _(sdk)_ update to latest SDK version 0.16
+
 ## [0.12.7](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.12.6...v0.12.7) - 2026-12-15
 
 ### Fixed
