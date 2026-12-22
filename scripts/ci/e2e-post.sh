@@ -28,32 +28,36 @@ if [[ -n ${RUNNER_DEBUG:-} ]]; then
     set -x
 fi
 
-NAMESPACE="${1:-astarte}"
-
 describe_namespace() {
     local namespace=$1
 
-    kubectl get pods -n "$namespace"
+    echo "==== NAMESPACE($namespace) PODS ===="
+    kubectl get pods -n "$namespace" || true
 
-    for pod in $(kubectl get pods -n "$namespace" --no-headers -o custom-columns=":metadata.name"); do
+    for pod in $(kubectl get pods -n "$namespace" --no-headers -o custom-columns=":metadata.name" || true); do
         echo "==== NAMESPACE($namespace) POD($pod) ===="
 
-        kubectl describe pod -n "$namespace" "$pod"
+        kubectl describe pod -n "$namespace" "$pod" || true
 
         echo "==== NAMESPACE($namespace) LOGS($pod) ===="
 
-        kubectl logs -n "$namespace" "$pod"
+        kubectl logs -n "$namespace" "$pod" --all-containers=true || true
 
         echo "========"
     done
 }
 
+echo "==== NAMESPACE(cert-manager) PODS ===="
+kubectl get pods -n cert-manager || true
+echo "==== NAMESPACE(haproxy-controller) PODS ===="
+kubectl get pods -n haproxy-controller || true
+
 describe_namespace "rabbitmq-system"
 describe_namespace "scylla-operator"
 
-kubectl describe astarte astarte -n "$NAMESPACE"
+kubectl describe astarte astarte -n "astarte" || true
 
-kubectl describe deployments/astarte-operator-controller-manager -n astarte-operator
-kubectl logs deployments/astarte-operator-controller-manager -n astarte-operator
+kubectl describe deployments/astarte-operator-controller-manager -n astarte-operator || true
+kubectl logs deployments/astarte-operator-controller-manager -n astarte-operator --all-containers=true || true
 
-describe_namespace "$NAMESPACE"
+describe_namespace "astarte"
