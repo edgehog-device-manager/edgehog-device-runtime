@@ -380,7 +380,7 @@ impl<C> Runtime<C> {
 
         while let Some(event) = self
             .cancel
-            .run_until_cancelled(self.client.recv())
+            .run_until_cancelled(self.client.recv_data())
             .await
             .flatten()
         {

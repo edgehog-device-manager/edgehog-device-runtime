@@ -37,7 +37,7 @@ where
     D: Client + Send + Sync + 'static,
 {
     loop {
-        let event = device.recv().await.ok_or_eyre("client disconnected")?;
+        let event = device.recv_data().await.ok_or_eyre("client disconnected")?;
 
         match ContainerRequest::from_event(event) {
             Ok(req) => {

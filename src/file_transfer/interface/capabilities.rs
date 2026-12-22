@@ -148,15 +148,12 @@ impl<const T: usize> Capabilities<T> {
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::AstarteData;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
-    use astarte_device_sdk::{store::SqliteStore, transport::Connection};
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
 
     use super::*;
 
-    fn expect_target<C: Connection>(device: &mut MockDeviceClient<C>, direction: &str) {
+    fn expect_target(device: &mut MockDeviceClient, direction: &str) {
         device
             .expect_set_property()
             .once()
@@ -172,8 +169,8 @@ mod tests {
             .returning(|_, _, _| Ok(()));
     }
 
-    fn expect_encoding<C: Connection>(
-        device: &mut MockDeviceClient<C>,
+    fn expect_encoding(
+        device: &mut MockDeviceClient,
         direction: &str,
         target: &str,
         mut encodings: Vec<String>,
@@ -202,7 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_capabilities() {
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         device
             .expect_set_property()

@@ -369,10 +369,7 @@ mod tests {
         storage::{interface::ActionType, request::Delete},
         tests::with_insta,
     };
-    use astarte_device_sdk::{
-        AstarteData, aggregate::AstarteObject, pairing::api::PairingApi, store::SqliteStore,
-        transport::mqtt::Mqtt,
-    };
+    use astarte_device_sdk::{AstarteData, aggregate::AstarteObject};
     use astarte_device_sdk_mock::MockDeviceClient;
     use edgehog_store::db::Handle;
     use mockall::predicate;
@@ -413,7 +410,7 @@ mod tests {
     #[tokio::test]
     async fn test_delete_job() {
         let dir = TempDir::new("delete_job").unwrap();
-        let mut device = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut device = MockDeviceClient::new();
 
         let request_id = Uuid::new_v4();
         let file_id = Uuid::new_v4();

@@ -44,8 +44,7 @@ pub struct CreateImage {
 pub(crate) mod tests {
     use std::fmt::Display;
 
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{DeviceEvent, Value};
+    use astarte_device_sdk::{DeviceEvent, Timestamp, Value};
     use uuid::Uuid;
 
     use super::*;
@@ -71,7 +70,7 @@ pub(crate) mod tests {
             path: "/image".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

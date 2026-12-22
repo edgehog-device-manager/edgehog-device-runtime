@@ -21,8 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::chrono::Utc;
-use astarte_device_sdk::{Client, IntoAstarteObject};
+use astarte_device_sdk::{Client, IntoAstarteObject, Timestamp};
 use eyre::Context;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -326,7 +325,7 @@ impl<C> OtaPublisher<C> {
                 "io.edgehog.devicemanager.OTAEvent",
                 "/event",
                 data,
-                Utc::now(),
+                Timestamp::now(),
             )
             .await
             .map_err(|error| {

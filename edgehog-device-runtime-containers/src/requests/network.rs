@@ -47,8 +47,7 @@ pub(crate) mod tests {
 
     use std::fmt::Display;
 
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::{AstarteData, DeviceEvent, Value};
+    use astarte_device_sdk::{AstarteData, DeviceEvent, Timestamp, Value};
     use itertools::Itertools;
     use uuid::Uuid;
 
@@ -83,7 +82,7 @@ pub(crate) mod tests {
             path: "/network".to_string(),
             data: Value::Object {
                 data: fields,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         }
     }

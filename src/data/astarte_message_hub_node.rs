@@ -26,8 +26,9 @@ use astarte_device_sdk::builder::DeviceBuilder;
 use astarte_device_sdk::error::AstarteError;
 use astarte_device_sdk::prelude::*;
 use astarte_device_sdk::store::SqliteStore;
+use astarte_device_sdk::transport::grpc::Grpc;
 use astarte_device_sdk::transport::grpc::error::GrpcError;
-use astarte_device_sdk::transport::grpc::{Grpc, GrpcConfig};
+use astarte_device_sdk::transport::grpc::store::GrpcStore;
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use url::Url;
@@ -60,11 +61,11 @@ impl AstarteMessageHubOptions {
         tasks: &mut JoinSet<eyre::Result<()>>,
         store: SqliteStore,
         interface_dir: P,
-    ) -> Result<DeviceClient<Grpc<SqliteStore>>, MessageHubError>
+    ) -> Result<DeviceClient<Grpc, GrpcStore<SqliteStore>>, MessageHubError>
     where
         P: AsRef<Path>,
     {
-        let grpc_cfg = GrpcConfig::from_url(DEVICE_RUNTIME_NODE_UUID, self.endpoint.to_string())
+        let grpc_cfg = Grpc::from_url(DEVICE_RUNTIME_NODE_UUID, self.endpoint.to_string())
             .map_err(MessageHubError::Endpoint)?;
 
         let (device, connection) = DeviceBuilder::new()

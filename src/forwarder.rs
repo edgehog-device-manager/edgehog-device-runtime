@@ -142,7 +142,7 @@ pub struct Forwarder<C> {
 }
 
 impl<C> Forwarder<C> {
-    pub async fn init(mut client: C) -> Result<Self, ForwarderError>
+    pub async fn init(client: C) -> Result<Self, ForwarderError>
     where
         C: Client + PropAccess + Send + Sync + 'static,
     {
@@ -280,14 +280,11 @@ impl<C> Forwarder<C> {
 mod tests {
     use super::*;
 
-    use astarte_device_sdk::Value;
     use astarte_device_sdk::aggregate::AstarteObject;
     use astarte_device_sdk::astarte_interfaces::schema::Ownership;
-    use astarte_device_sdk::chrono::Utc;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::{SqliteStore, StoredProp};
-    use astarte_device_sdk::transport::mqtt::Mqtt;
+    use astarte_device_sdk::store::{StoredProp, UpdatedAt};
     use astarte_device_sdk::{DeviceEvent, FromEvent};
+    use astarte_device_sdk::{Timestamp, Value};
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::{Sequence, predicate};
     use std::net::Ipv4Addr;
@@ -357,7 +354,7 @@ mod tests {
     #[tokio::test]
     async fn test_session_state_send() {
         let ss = SessionState::connected("abcd".to_string());
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -394,25 +391,27 @@ mod tests {
 
     #[tokio::test]
     async fn test_init_forwarder() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         mock_forwarder_init(&mut client);
         let f = Forwarder::init(client).await;
 
         assert!(f.is_ok());
     }
 
-    fn mock_forwarder_init(pub_sub: &mut MockDeviceClient<Mqtt<SqliteStore, PairingApi>>) {
+    fn mock_forwarder_init(pub_sub: &mut MockDeviceClient) {
         pub_sub
             .expect_interface_props()
             .withf(move |iface: &str| iface == FORWARDER_SESSION_STATE_INTERFACE)
             .returning(|_: &str| {
-                Ok(vec![StoredProp {
-                    interface: FORWARDER_SESSION_STATE_INTERFACE.to_string(),
-                    path: "/abcd/status".to_string(),
-                    value: AstarteData::String("Connected".to_string()),
-                    interface_major: 0,
-                    ownership: Ownership::Device,
-                }])
+                Ok(vec![StoredProp::from_device(
+                    FORWARDER_SESSION_STATE_INTERFACE.to_string(),
+                    "/abcd/status".to_string(),
+                    AstarteData::String("Connected".to_string()),
+                    0,
+                    Ownership::Device,
+                    0,
+                    UpdatedAt::new(Timestamp::now(), 0),
+                )])
             });
 
         pub_sub
@@ -425,11 +424,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_sessions() {
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
 
-        client
-            .expect_clone()
-            .returning(MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new);
+        client.expect_clone().returning(MockDeviceClient::new);
 
         let mut f = Forwarder {
             client,
@@ -462,7 +459,7 @@ mod tests {
             path: "/request".to_string(),
             data: Value::Object {
                 data,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             },
         };
 

@@ -242,9 +242,6 @@ mod tests {
     use std::time::Duration;
 
     use astarte_device_sdk::aggregate::AstarteObject;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk::types::AstarteData;
     use astarte_device_sdk_mock::MockDeviceClient;
     use mockall::predicate;
@@ -484,7 +481,7 @@ mod tests {
     async fn network_manager_scan_sends_telemetry() {
         let (_server_conn, client_conn) = setup_mock_nm(true).await;
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let expected_ap1: AstarteObject = WifiScanResult {
             channel: 36,
             connected: true,
@@ -537,7 +534,7 @@ mod tests {
     async fn network_manager_scan_denied_uses_cached_aps() {
         let (_server_conn, client_conn) = setup_mock_nm(false).await;
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         client
             .expect_send_object_with_timestamp()
             .times(2)
@@ -590,7 +587,7 @@ mod tests {
         assert!(wifi_scan.connection.is_none());
 
         // Also verify `send` falls back cleanly without panicking.
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         client
             .expect_send_object_with_timestamp()
             .times(..)

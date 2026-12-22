@@ -20,9 +20,8 @@
 
 use std::sync::Arc;
 
-use astarte_device_sdk::Client;
 use astarte_device_sdk::aggregate::AstarteObject;
-use astarte_device_sdk::chrono::{DateTime, Utc};
+use astarte_device_sdk::{Client, Timestamp};
 use bollard::models::ContainerStatsResponse;
 use edgehog_store::models::containers::container::ContainerStatus;
 use edgehog_store::models::containers::volume::VolumeStatus;
@@ -105,7 +104,7 @@ impl StatsMonitor {
     async fn read_stats(
         &self,
         container: &ContainerId,
-    ) -> Option<(ContainerStatsResponse, DateTime<Utc>)> {
+    ) -> Option<(ContainerStatsResponse, Timestamp)> {
         let handle = self.handle.get()?;
 
         let stats = match container.stats(&handle.client).await {
@@ -122,11 +121,20 @@ impl StatsMonitor {
             }
         };
 
-        let timestamp = stats.read.unwrap_or_else(|| {
-            debug!("missing read timestamp, generating one");
+        let timestamp = stats
+            .read
+            .and_then(|dt| {
+                let nanos =
+                    i32::try_from(dt.timestamp_subsec_nanos().min(999_999_999)).unwrap_or_default();
+                Timestamp::new(dt.timestamp(), nanos)
+                    .inspect_err(|err| debug!(%err, "invalid read timestamp"))
+                    .ok()
+            })
+            .unwrap_or_else(|| {
+                debug!("missing read timestamp, generating one");
 
-            Utc::now()
-        });
+                Timestamp::now()
+            });
 
         Some((stats, timestamp))
     }
@@ -326,7 +334,7 @@ impl StatsMonitor {
             match volume.inspect(&handle.client).await {
                 Ok(Some(info)) => {
                     VolumeUsage::from(info)
-                        .send(&volume.name, device, &Utc::now())
+                        .send(&volume.name, device, &Timestamp::now())
                         .await;
                 }
                 Ok(None) => {}
@@ -348,7 +356,7 @@ trait Metric: TryInto<AstarteObject> {
     // Like "container network"
     const METRIC_NAME: &'static str;
 
-    async fn send<D>(self, id: &Uuid, device: &mut D, timestamp: &DateTime<Utc>)
+    async fn send<D>(self, id: &Uuid, device: &mut D, timestamp: &Timestamp)
     where
         D: Client + Send,
         Self::Error: std::error::Error + Send + Sync + 'static,

@@ -55,9 +55,6 @@ impl AvailableProp for AvailableDeviceMapping<'_> {
 #[cfg(test)]
 mod tests {
     use astarte_device_sdk::AstarteData;
-    use astarte_device_sdk::pairing::api::PairingApi;
-    use astarte_device_sdk::store::SqliteStore;
-    use astarte_device_sdk::transport::mqtt::Mqtt;
     use astarte_device_sdk_mock::{MockDeviceClient, mockall::Sequence};
     use mockall::predicate;
     use uuid::Uuid;
@@ -70,7 +67,7 @@ mod tests {
 
         let device_mapping = AvailableDeviceMapping::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
@@ -93,7 +90,7 @@ mod tests {
 
         let device_mapping = AvailableDeviceMapping::new(&id);
 
-        let mut client = MockDeviceClient::<Mqtt<SqliteStore, PairingApi>>::new();
+        let mut client = MockDeviceClient::new();
         let mut seq = Sequence::new();
 
         client
