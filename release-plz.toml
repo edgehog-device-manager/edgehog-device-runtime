@@ -27,7 +27,7 @@ git_release_body = """
 # Changelog
 {{ changelog }}
 """
-changelog_path = "./CHANGELOG.md"
+changelog_update = false
 repo_url = "https://github.com/edgehog-device-manager/edgehog-device-runtime"
 # Edgehog is a binary
 semver_check = false
@@ -38,19 +38,8 @@ git_release_name = "v{{ version }}"
 git_tag_name = "v{{ version }}"
 git_tag_enable = true
 git_release_enable = true
-changelog_include = [
-  "cellular-modems-service",
-  "e2e-test",
-  "e2e-test-forwarder",
-  "edgehog-device-runtime-config",
-  "edgehog-device-runtime-containers",
-  "edgehog-device-runtime-forwarder",
-  "edgehog-device-runtime-service",
-  "edgehog-device-runtime-store",
-  "edgehogctl",
-  "hardware-id-service",
-  "led-manager-service",
-]
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
 
 [changelog]
 trim = false
