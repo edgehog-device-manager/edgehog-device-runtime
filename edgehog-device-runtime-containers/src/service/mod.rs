@@ -1159,7 +1159,7 @@ mod tests {
 
     use crate::container::tests::create_container_resource;
     use crate::image::Image;
-    use crate::network::{Network, NetworkId};
+    use crate::network::tests::create_network_resource;
     use crate::properties::deployment::DeploymentStatus;
     use crate::properties::image::{AvailableImage, AvailableImageStatus};
     use crate::properties::network::tests::{
@@ -1590,13 +1590,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let exp = Network {
-            id: NetworkId::new(None, network.id.0),
-            driver: "bridge".to_string(),
-            internal: true,
-            enable_ipv6: false,
-            driver_opts: HashMap::from_iter([("isolate".to_string(), "true".to_string())]),
-        };
+        let exp = create_network_resource(network.id.0);
 
         assert_eq!(resource.network, exp);
     }

@@ -57,6 +57,10 @@ pub struct Network {
     pub internal: Option<bool>,
     /// Enable ipv6 for the network
     pub enable_ipv6: Option<bool>,
+    /// Enable ipv4 for the network
+    pub enable_ipv4: Option<bool>,
+    /// Name of the IPAM driver to use
+    pub ipam_driver: Option<String>,
 }
 
 impl Network {
@@ -69,6 +73,8 @@ impl Network {
             driver: None,
             internal: None,
             enable_ipv6: None,
+            enable_ipv4: None,
+            ipam_driver: None,
         }
     }
 }
@@ -97,6 +103,55 @@ pub struct NetworkDriverOpts {
     /// Name of the driver option
     pub name: String,
     /// Value of the driver option
+    pub value: String,
+}
+
+/// IPAM pool configuration for a container network.
+#[derive(Debug, Clone, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
+#[diesel(table_name = crate::schema::containers::network_ipam_configs)]
+#[diesel(belongs_to(Network))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+pub struct NetworkIpamConfig {
+    /// Id of the network.
+    pub network_id: SqlUuid,
+    /// Positional index of the IPAM pool configuration.
+    pub idx: i64,
+    /// Subnet in CIDR format.
+    pub subnet: Option<String>,
+    /// IP range in CIDR format.
+    pub ip_range: Option<String>,
+    /// Gateway IP address.
+    pub gateway: Option<String>,
+}
+
+/// IPAM driver option for a container network.
+#[derive(Debug, Clone, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
+#[diesel(table_name = crate::schema::containers::network_ipam_options)]
+#[diesel(belongs_to(Network))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+pub struct NetworkIpamOption {
+    /// Id of the network.
+    pub network_id: SqlUuid,
+    /// Name of the IPAM driver option.
+    pub name: String,
+    /// Value of the IPAM driver option.
+    pub value: String,
+}
+
+/// User-defined label for a container network.
+#[derive(Debug, Clone, Insertable, Queryable, Associations, Selectable, PartialEq, Eq)]
+#[diesel(table_name = crate::schema::containers::network_labels)]
+#[diesel(belongs_to(Network))]
+#[diesel(check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(treat_none_as_default_value = false)]
+pub struct NetworkLabel {
+    /// Id of the network.
+    pub network_id: SqlUuid,
+    /// Label key.
+    pub key: String,
+    /// Label value.
     pub value: String,
 }
 

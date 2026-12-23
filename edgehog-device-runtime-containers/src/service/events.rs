@@ -134,7 +134,7 @@ enum DeploymentRequest {
     /// Request to create a volume.
     Volume(CreateVolume),
     /// Request to create a network.
-    Network(CreateNetwork),
+    Network(Box<CreateNetwork>),
     /// Request to create a device mapping.
     DeviceMapping(CreateDeviceMapping),
     /// Request to create a device request.
@@ -269,7 +269,7 @@ impl<D> ServiceHandle<D> {
                 self.store.create_volume(create_volume).await
             }
             DeploymentRequest::Network(create_network) => {
-                self.store.create_network(create_network).await
+                self.store.create_network(*create_network).await
             }
             DeploymentRequest::DeviceMapping(create_device_mapping) => {
                 self.store
@@ -586,7 +586,7 @@ mod tests {
                 },
             ),
             (
-                ContainerRequest::Network(network.clone()),
+                ContainerRequest::Network(Box::new(network.clone())),
                 ContainerEvent::Resource {
                     resource: Id::new(ResourceType::Network, network.id.0),
                     deployment: DEPLOYMENT_ID,
@@ -729,7 +729,7 @@ mod tests {
         let deployment_cases = [
             ContainerRequest::Image(image),
             ContainerRequest::Volume(volume),
-            ContainerRequest::Network(network),
+            ContainerRequest::Network(Box::new(network)),
             ContainerRequest::DeviceMapping(device_mapping),
             ContainerRequest::DeviceRequest(device_request),
             ContainerRequest::NetworkOptions(Box::new(network_options)),

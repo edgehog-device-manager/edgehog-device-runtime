@@ -98,7 +98,7 @@ pub enum ContainerRequest {
     /// Request to create a volume.
     Volume(CreateVolume),
     /// Request to create a network.
-    Network(CreateNetwork),
+    Network(Box<CreateNetwork>),
     /// Request to create a device mapping.
     DeviceMapping(CreateDeviceMapping),
     /// Request to create a device request.
@@ -141,7 +141,8 @@ impl FromEvent for ContainerRequest {
                 CreateVolume::from_event(value).map(ContainerRequest::Volume)
             }
             "io.edgehog.devicemanager.apps.CreateNetworkRequest" => {
-                CreateNetwork::from_event(value).map(ContainerRequest::Network)
+                CreateNetwork::from_event(value)
+                    .map(|value| ContainerRequest::Network(Box::new(value)))
             }
             "io.edgehog.devicemanager.apps.CreateDeviceMappingRequest" => {
                 CreateDeviceMapping::from_event(value).map(ContainerRequest::DeviceMapping)
@@ -412,7 +413,7 @@ mod tests {
 
         let request = ContainerRequest::from_event(event).unwrap();
 
-        assert_eq!(request, ContainerRequest::Network(expect));
+        assert_eq!(request, ContainerRequest::Network(Box::new(expect)));
     }
 
     #[test]
