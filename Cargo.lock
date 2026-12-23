@@ -1586,22 +1586,24 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "e2e-test"
 version = "0.1.0"
 dependencies = [
- "astarte-device-sdk",
- "astarte-device-tls",
- "clap",
+ "base64 0.23.1",
  "color-eyre",
  "edgehog-device-runtime",
- "edgehog-device-runtime-service",
+ "edgehog-device-runtime-config",
  "eyre",
+ "pretty_assertions",
  "reqwest",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]

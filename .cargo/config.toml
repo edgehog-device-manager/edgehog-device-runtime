@@ -17,4 +17,4 @@
 # SPDX-License-Identifier: Apache-2.0
 
 [alias]
-e2e-test = "run -p e2e-test -- "
+e2e-test = "test -p e2e-test -- --ignored"

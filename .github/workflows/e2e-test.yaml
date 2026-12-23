@@ -58,7 +58,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - uses: $/.github/actions/install-deps
       - run: |
-          cargo build --locked -p e2e-test
+          cargo build --locked --bin edgehog-device-runtime
+          cargo test --locked -p e2e-test --no-run
       - name: Create Astarte Cluster
         id: astarte
         uses: astarte-platform/astarte-cluster-action@11198ae9f8b4b1d334063a6ce6c1015da631c6ff # v2.0.0
