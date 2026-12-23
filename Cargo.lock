@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "cellular-modems-service"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "color-eyre",
  "eyre",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "e2e-test-forwarder"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "clap",
  "edgehog-device-runtime-forwarder",
@@ -1657,14 +1657,14 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-forwarder-proto"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "edgehog-device-runtime"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-sdk-mock",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-config"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "astarte-test-utils",
  "eyre",
@@ -1741,7 +1741,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-containers"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "aho-corasick",
  "astarte-device-sdk",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-forwarder"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "astarte-device-sdk",
  "astarte-device-tls",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-proto"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "chrono",
  "prost",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-service"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "astarte-test-utils",
  "async-trait",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "edgehog-device-runtime-store"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "deadpool",
  "diesel",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "edgehogctl"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "astarte-device-tls",
  "async-trait",
