@@ -40,12 +40,17 @@ echo "Interfaces path $(realpath "$E2E_INTERFACE_DIR")"
 astartectl realm-management interfaces sync --non-interactive "$E2E_INTERFACE_DIR"/*.json
 astartectl realm-management interfaces ls
 
+# Build runtime binary if E2E_RUNTIME_BIN is not explicitly provided
+if [[ -z ${E2E_RUNTIME_BIN:-} ]]; then
+    cargo build --locked --bin edgehog-device-runtime
+    target_dir=$(cargo metadata --no-deps --format-version 1 --locked | jq '.target_directory' --raw-output)
+    E2E_RUNTIME_BIN="$target_dir/debug/edgehog-device-runtime"
+fi
+
 # Register
-E2E_DEVICE_ID=$(astartectl utils device-id generate-random)
 E2E_TOKEN=$(astartectl utils gen-jwt all-realm-apis)
 E2E_PAIRING_TOKEN=$(astartectl utils gen-jwt pairing)
-E2E_STORE_DIR=$(mktemp -d)
 
-export E2E_DEVICE_ID E2E_TOKEN E2E_PAIRING_TOKEN E2E_STORE_DIR
+export E2E_TOKEN E2E_PAIRING_TOKEN E2E_RUNTIME_BIN
 
-cargo run --locked -p e2e-test
+cargo test --locked -p e2e-test -- --ignored "$@"

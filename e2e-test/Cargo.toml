@@ -26,21 +26,20 @@ rust-version.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-astarte-device-sdk = { workspace = true, features = ["derive"] }
-astarte-device-tls.workspace = true
-clap = { workspace = true, features = ["derive", "env"] }
+base64.workspace = true
 color-eyre.workspace = true
-edgehog.workspace = true
-edgehog-service.workspace = true
+edgehog-config.workspace = true
 eyre.workspace = true
-serde.workspace = true
+rustls.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
-tokio-util.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dependencies.reqwest]
 workspace = true
@@ -52,5 +51,9 @@ features = [
   "rustls-no-provider",
 ]
 
-[features]
-message-hub = ["edgehog/message-hub"]
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+edgehog.workspace = true
+pretty_assertions.workspace = true
