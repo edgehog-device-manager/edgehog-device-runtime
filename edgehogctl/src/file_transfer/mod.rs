@@ -18,10 +18,10 @@
 
 use std::fmt::Display;
 use std::io::{Write, stdout};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bytes::BytesMut;
-use color_eyre::Section;
+use color_eyre::eyre::WrapErr;
 use edgehog::file_transfer::request::FileDigest;
 use edgehog::file_transfer::stream::PipeStreamWriter;
 use edgehog::io::digest::Digest;
@@ -32,7 +32,11 @@ use tracing::{info, instrument};
 use url::Url;
 use uuid::Uuid;
 
-use crate::client::{ApiData, gen_jwt_token, http_client};
+use crate::client::{ApiData, AstarteArgs, check_response, http_client};
+use crate::config::EdgehogConfig;
+
+const SERVER_TO_DEVICE_INTERFACE: &str = "io.edgehog.devicemanager.fileTransfer.ServerToDevice";
+const DEVICE_TO_SERVER_INTERFACE: &str = "io.edgehog.devicemanager.fileTransfer.DeviceToServer";
 
 #[derive(Debug, Clone, clap::ValueEnum)]
 enum Encoding {
@@ -105,10 +109,8 @@ struct DeviceToServer {
 pub(crate) enum FileTransfer {
     Download(Download),
     Upload(Upload),
-    Storage {
-        /// Storage path
-        storage: PathBuf,
-    },
+    /// List files in the configured file transfer storage directory
+    Storage,
     /// Write to stdout the content of the passed file formatted as a valid
     /// stream. A valid file transfer stream
     /// contains a footer and a header as described in [`edgehog_device_runtime::file_transfer::stream`].
@@ -121,42 +123,21 @@ pub(crate) enum FileTransfer {
 
 impl FileTransfer {
     #[instrument(skip_all)]
-    pub(crate) async fn transfer(self) -> eyre::Result<()> {
+    pub(crate) async fn transfer(self, config: &EdgehogConfig) -> eyre::Result<()> {
         match self {
-            FileTransfer::Download(download) => download.transfer().await,
-            FileTransfer::Upload(upload) => upload.transfer().await,
-            FileTransfer::Storage { storage } => {
-                let storage = storage.canonicalize()?;
+            FileTransfer::Download(download) => download.transfer(config).await,
+            FileTransfer::Upload(upload) => upload.transfer(config).await,
+            FileTransfer::Storage => {
+                let storage = config.file_transfer_storage_dir()?;
+                let storage = storage.canonicalize().wrap_err_with(|| {
+                    format!(
+                        "couldn't access file transfer storage directory {}",
+                        storage.display()
+                    )
+                })?;
 
-                let start = storage.iter().count();
-
-                let iter = walkdir::WalkDir::new(storage.join("file-store"));
-
-                let mut stdout = stdout().lock();
-
-                for entry in iter {
-                    let entry = entry?;
-                    let path = entry.path().canonicalize()?;
-
-                    let dirs = path.iter().count().saturating_sub(start).saturating_sub(1);
-
-                    let name = entry
-                        .file_name()
-                        .to_str()
-                        .ok_or_eyre("couldn't get file name")?;
-
-                    for _ in 0..dirs {
-                        write!(stdout, "\t")?;
-                    }
-
-                    if entry.file_type().is_dir() {
-                        writeln!(stdout, "{name}/")?;
-                    } else {
-                        writeln!(stdout, "{name}")?;
-                    }
-                }
-
-                Ok(())
+                let stdout = stdout().lock();
+                write_storage_tree(&storage, stdout)
             }
             FileTransfer::FormatStream { file } => {
                 let mut buf = BytesMut::with_capacity(8 * 1024);
@@ -194,12 +175,34 @@ impl FileTransfer {
     }
 }
 
+fn write_storage_tree(storage: &Path, mut writer: impl Write) -> eyre::Result<()> {
+    let iter = walkdir::WalkDir::new(storage).sort_by_file_name();
+
+    for entry in iter {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .to_str()
+            .ok_or_eyre("couldn't get file name")?;
+
+        for _ in 0..entry.depth() {
+            write!(writer, "\t")?;
+        }
+
+        if entry.file_type().is_dir() {
+            writeln!(writer, "{name}/")?;
+        } else {
+            writeln!(writer, "{name}")?;
+        }
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Clone, clap::Args)]
 pub(crate) struct Download {
-    #[arg(long, default_value = "http://api.astarte.localhost")]
-    astarte_url: Url,
-    #[arg(long)]
-    device_id: String,
+    #[command(flatten)]
+    astarte: AstarteArgs,
     #[arg(long)]
     encoding: Option<Encoding>,
     #[arg(long)]
@@ -218,7 +221,7 @@ pub(crate) struct Download {
 
 impl Download {
     #[instrument(skip_all)]
-    pub(crate) async fn transfer(self) -> eyre::Result<()> {
+    pub(crate) async fn transfer(self, config: &EdgehogConfig) -> eyre::Result<()> {
         let content = tokio::fs::read(&self.path).await?;
 
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &content);
@@ -249,12 +252,10 @@ impl Download {
         };
 
         let client = http_client()?;
-
         let url = self
-            .astarte_url
-            .join(&format!("/appengine/v1/test/devices/{}/interfaces/io.edgehog.devicemanager.fileTransfer.ServerToDevice/request", self.device_id))?;
-
-        let token = gen_jwt_token().await?;
+            .astarte
+            .interface_url(config, SERVER_TO_DEVICE_INTERFACE, "request")?;
+        let token = self.astarte.token().await?;
 
         let resp = client
             .post(url)
@@ -263,13 +264,7 @@ impl Download {
             .send()
             .await?;
 
-        if let Err(err) = resp.error_for_status_ref() {
-            let resp: serde_json::Value = resp.json().await?;
-
-            let body = serde_json::to_string_pretty(&resp)?;
-
-            return Err(err).with_note(|| body);
-        }
+        check_response(resp).await?;
 
         info!("request sent to device");
 
@@ -279,10 +274,8 @@ impl Download {
 
 #[derive(Debug, Clone, clap::Args)]
 pub(crate) struct Upload {
-    #[arg(long, default_value = "http://api.astarte.localhost")]
-    astarte_url: Url,
-    #[arg(long)]
-    device_id: String,
+    #[command(flatten)]
+    astarte: AstarteArgs,
     #[arg(long)]
     encoding: Option<Encoding>,
     #[arg(long)]
@@ -291,13 +284,13 @@ pub(crate) struct Upload {
     source_type: Target,
     #[arg(long)]
     source: Option<String>,
-    /// Url to download the file from
+    /// Url to upload the file to
     url: Url,
 }
 
 impl Upload {
     #[instrument(skip_all)]
-    pub(crate) async fn transfer(self) -> eyre::Result<()> {
+    pub(crate) async fn transfer(self, config: &EdgehogConfig) -> eyre::Result<()> {
         let encoding = self
             .encoding
             .map(|e| e.to_endpoint_value())
@@ -318,12 +311,10 @@ impl Upload {
         };
 
         let client = http_client()?;
-
         let url = self
-            .astarte_url
-            .join(&format!("/appengine/v1/test/devices/{}/interfaces/io.edgehog.devicemanager.fileTransfer.DeviceToServer/request", self.device_id))?;
-
-        let token = gen_jwt_token().await?;
+            .astarte
+            .interface_url(config, DEVICE_TO_SERVER_INTERFACE, "request")?;
+        let token = self.astarte.token().await?;
 
         let resp = client
             .post(url)
@@ -332,16 +323,166 @@ impl Upload {
             .send()
             .await?;
 
-        if let Err(err) = resp.error_for_status_ref() {
-            let resp: serde_json::Value = resp.json().await?;
-
-            let body = serde_json::to_string_pretty(&resp)?;
-
-            return Err(err).with_note(|| body);
-        }
+        check_response(resp).await?;
 
         info!(%id, "request sent to device");
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use edgehog_config::ConfigFile;
+    use edgehog_config::file_transfer::FileTransferConfig;
+    use edgehog_config::sdk::DeviceSdkConfig;
+    use httpmock::prelude::*;
+    use tempfile::{NamedTempFile, TempDir};
+
+    use super::*;
+
+    fn install_crypto_provider() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+
+    fn config_for_server(server: &MockServer, realm: &str, device_id: &str) -> EdgehogConfig {
+        EdgehogConfig::from_file(ConfigFile {
+            astarte_device_sdk: Some(DeviceSdkConfig {
+                realm: Some(realm.to_string()),
+                device_id: Some(device_id.to_string()),
+                pairing_url: Some(Url::parse(&format!("{}/pairing", server.base_url())).unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn download_uses_config_and_allows_overrides() {
+        install_crypto_provider();
+        let server = MockServer::start_async().await;
+        let config = config_for_server(&server, "cfg-realm", "cfg-dev");
+
+        let mut file = NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b"hello").unwrap();
+
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/appengine/v1/override-realm/devices/cfg-dev/interfaces/io.edgehog.devicemanager.fileTransfer.ServerToDevice/request")
+                    .header("authorization", "Bearer ft-token")
+                    .is_true(|req| {
+                        let Ok(body) = serde_json::from_slice::<serde_json::Value>(req.body().as_ref()) else {
+                            return false;
+                        };
+                        let Some(data) = body.get("data") else {
+                            return false;
+                        };
+                        data.get("url") == Some(&serde_json::json!("http://example.com/file.bin"))
+                            && data.get("fileSizeBytes") == Some(&serde_json::json!(5))
+                            && data.get("destinationType") == Some(&serde_json::json!("storage"))
+                    });
+                then.status(200).json_body(serde_json::json!({ "data": {} }));
+            })
+            .await;
+
+        let cmd = Download {
+            astarte: AstarteArgs {
+                astarte_url: None,
+                realm: Some("override-realm".to_string()),
+                device_id: None,
+                token: Some("ft-token".to_string()),
+            },
+            encoding: None,
+            progress: false,
+            file_size: None,
+            destination_type: Target::Storage,
+            destination: None,
+            url: Url::parse("http://example.com/file.bin").unwrap(),
+            path: file.path().to_path_buf(),
+        };
+
+        cmd.transfer(&config).await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn upload_uses_config_realm_and_device_id() {
+        install_crypto_provider();
+        let server = MockServer::start_async().await;
+        let config = config_for_server(&server, "prod", "dev-99");
+
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/appengine/v1/prod/devices/dev-99/interfaces/io.edgehog.devicemanager.fileTransfer.DeviceToServer/request")
+                    .header("authorization", "Bearer ft-token")
+                    .is_true(|req| {
+                        let Ok(body) = serde_json::from_slice::<serde_json::Value>(req.body().as_ref()) else {
+                            return false;
+                        };
+                        let Some(data) = body.get("data") else {
+                            return false;
+                        };
+                        data.get("url") == Some(&serde_json::json!("http://example.com/upload"))
+                            && data.get("sourceType") == Some(&serde_json::json!("filesystem"))
+                            && data.get("source") == Some(&serde_json::json!("/tmp/in.txt"))
+                    });
+                then.status(200).json_body(serde_json::json!({ "data": {} }));
+            })
+            .await;
+
+        let cmd = Upload {
+            astarte: AstarteArgs {
+                astarte_url: None,
+                realm: None,
+                device_id: None,
+                token: Some("ft-token".to_string()),
+            },
+            encoding: None,
+            progress: false,
+            source_type: Target::Filesystem,
+            source: Some("/tmp/in.txt".to_string()),
+            url: Url::parse("http://example.com/upload").unwrap(),
+        };
+
+        cmd.transfer(&config).await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[test]
+    fn storage_tree_resolves_store_directory_and_custom_dir() {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let file_store = store.join("file-store");
+        std::fs::create_dir_all(file_store.join("sub")).unwrap();
+        std::fs::write(file_store.join("a.txt"), b"a").unwrap();
+        std::fs::write(file_store.join("sub").join("b.txt"), b"b").unwrap();
+
+        let default_cfg = EdgehogConfig::from_file(ConfigFile {
+            store_directory: Some(store),
+            ..Default::default()
+        });
+        let storage_dir = default_cfg.file_transfer_storage_dir().unwrap();
+        let mut out = Vec::new();
+        write_storage_tree(&storage_dir, &mut out).unwrap();
+        let out_str = String::from_utf8(out).unwrap();
+        assert_eq!(out_str, "file-store/\n\ta.txt\n\tsub/\n\t\tb.txt\n");
+
+        let custom = dir.path().join("custom-ft");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(custom.join("c.txt"), b"c").unwrap();
+        let custom_cfg = EdgehogConfig::from_file(ConfigFile {
+            file_transfer: Some(FileTransferConfig {
+                storage_dir: Some(custom),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let custom_dir = custom_cfg.file_transfer_storage_dir().unwrap();
+        let mut out = Vec::new();
+        write_storage_tree(&custom_dir, &mut out).unwrap();
+        let out_str = String::from_utf8(out).unwrap();
+        assert_eq!(out_str, "custom-ft/\n\tc.txt\n");
     }
 }

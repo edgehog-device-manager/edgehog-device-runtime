@@ -16,12 +16,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::path::Path;
-
 use clap::Subcommand;
 use edgehog_store::db::Handle;
 use edgehog_store::diesel::{HasQuery, RunQueryDsl};
 use edgehog_store::models::job::Job;
+
+use crate::config::EdgehogConfig;
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(crate) enum Jobs {
@@ -29,7 +29,8 @@ pub(crate) enum Jobs {
 }
 
 impl Jobs {
-    pub(crate) async fn run(self, dir: &Path) -> eyre::Result<()> {
+    pub(crate) async fn run(self, config: &EdgehogConfig) -> eyre::Result<()> {
+        let dir = config.store_directory()?;
         let handle = Handle::open(dir.join("state.db")).await?;
 
         let jobs: Vec<Job> = handle
