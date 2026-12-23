@@ -858,16 +858,6 @@ mod tests {
             resource.target_path(),
             format!("/run/secrets/{}", secret_ref_store.target)
         );
-
-        let mut default_secret_ref =
-            create_secret_ref_req(container_id, deployment_id, secret_store.id.0);
-        default_secret_ref.target = None;
-        let default_secret_ref_store = secret_ref_to_store(default_secret_ref);
-        let default_resource = SecretRefResource::new(default_secret_ref_store, secret_store);
-        assert_eq!(
-            default_resource.target_path(),
-            format!("/run/secrets/{}", default_resource.secret.id.0)
-        );
     }
 
     #[tokio::test]

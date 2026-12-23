@@ -20,7 +20,7 @@
 
 use astarte_device_sdk::FromEvent;
 
-use super::{OptString, ReqUuid};
+use super::ReqUuid;
 
 /// Request to create a secret reference to be mounted in a container.
 #[derive(Debug, Clone, FromEvent, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,7 +39,8 @@ pub struct CreateSecretRef {
     pub(crate) container_id: ReqUuid,
     #[mapping(required)]
     pub(crate) secret_id: ReqUuid,
-    pub(crate) target: Option<OptString>,
+    #[mapping(required)]
+    pub(crate) target: String,
     pub(crate) uid: Option<i64>,
     pub(crate) gid: Option<i64>,
     pub(crate) mode: Option<i64>,
@@ -65,7 +66,7 @@ pub(crate) mod tests {
             deployment_id: ReqUuid(deployment_id),
             container_id: ReqUuid(container_id),
             secret_id: ReqUuid(secret_id),
-            target: Some(OptString::from("my_secret")),
+            target: "my_secret".to_string(),
             uid: Some(1000),
             gid: Some(1000),
             mode: Some(0o444),
@@ -89,7 +90,7 @@ pub(crate) mod tests {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
 
-        if let Some(target) = req.target.clone().and_then(Option::<String>::from) {
+        if let Some(target) = Option::<String>::from(req.target.clone()) {
             fields.insert("target".to_string(), AstarteData::String(target));
         }
 

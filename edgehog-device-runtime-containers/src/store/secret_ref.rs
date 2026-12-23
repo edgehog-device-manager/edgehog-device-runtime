@@ -196,10 +196,6 @@ impl TryFrom<CreateSecretRef> for SecretRef<'static> {
             mode,
         } = value;
 
-        let target = target
-            .and_then(Option::<String>::from)
-            .unwrap_or_else(|| secret_id.to_string());
-
         if !is_valid_target(&target) {
             error!(%target, "invalid secret ref target");
 
@@ -600,7 +596,7 @@ pub(crate) mod tests {
             "my_secret:rw",
         ] {
             let mut req = create_secret_ref_req(container_id, deployment_id, secret_id);
-            req.target = Some(crate::requests::OptString::from(invalid_target));
+            req.target = invalid_target.to_string();
             assert!(
                 SecretRef::try_from(req).is_err(),
                 "target {invalid_target:?} should be rejected"
@@ -609,7 +605,7 @@ pub(crate) mod tests {
 
         for valid_target in [".htpasswd", "my_secret"] {
             let mut req = create_secret_ref_req(container_id, deployment_id, secret_id);
-            req.target = Some(crate::requests::OptString::from(valid_target));
+            req.target = valid_target.to_string();
             let res = SecretRef::try_from(req).unwrap();
             assert_eq!(res.target, valid_target);
         }
