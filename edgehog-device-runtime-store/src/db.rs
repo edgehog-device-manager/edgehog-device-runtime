@@ -650,6 +650,8 @@ mod tests {
                 driver: Some("bridge".to_string()),
                 internal: Some(true),
                 enable_ipv6: Some(false),
+                enable_ipv4: None,
+                ipam_driver: None,
             }
         );
 
@@ -945,6 +947,8 @@ mod tests {
         // Verify reversible down + up roundtrip with PRAGMA foreign_keys = true
         conn.revert_last_migration(crate::schema::CONTAINER_MIGRATIONS)
             .unwrap();
+        conn.revert_last_migration(crate::schema::CONTAINER_MIGRATIONS)
+            .unwrap();
         conn.run_pending_migrations(crate::schema::CONTAINER_MIGRATIONS)
             .unwrap();
 
@@ -1004,5 +1008,177 @@ mod tests {
             .first(&mut conn)
             .unwrap();
         assert_eq!(sref_after, sref);
+    }
+
+    #[cfg(feature = "containers")]
+    #[test]
+    fn should_migrate_network_additional_fields_and_roundtrip() {
+        use diesel::{ExpressionMethods, HasQuery, QueryDsl, RunQueryDsl};
+        use diesel_migrations::MigrationHarness;
+        use uuid::Uuid;
+
+        use crate::conversions::SqlUuid;
+        use crate::models::containers::network::{
+            Network, NetworkIpamConfig, NetworkIpamOption, NetworkLabel, NetworkStatus,
+        };
+        use crate::schema::containers::{
+            network_ipam_configs, network_ipam_options, network_labels, networks,
+        };
+
+        let tmp = TempDir::with_prefix("network_additional_fields_migration").unwrap();
+        let db_file = tmp.path().join("database.db");
+        let mut conn = SqliteConnection::establish(db_file.to_str().unwrap()).unwrap();
+        conn.batch_execute("PRAGMA foreign_keys = true;").unwrap();
+
+        let migrations = conn
+            .pending_migrations(crate::schema::CONTAINER_MIGRATIONS)
+            .unwrap();
+        let last_idx = migrations
+            .iter()
+            .position(|m| m.name().to_string().contains("network_additional_fields"))
+            .unwrap();
+        for migration in &migrations[..last_idx] {
+            conn.run_migration(migration).unwrap();
+        }
+
+        let pre_existing_id = SqlUuid::new(Uuid::from_u128(1));
+        diesel::insert_into(networks::table)
+            .values((
+                networks::id.eq(pre_existing_id),
+                networks::local_id.eq(Some("local-net")),
+                networks::status.eq(NetworkStatus::Created),
+                networks::driver.eq(Some("bridge")),
+                networks::internal.eq(Some(true)),
+                networks::enable_ipv6.eq(Some(false)),
+            ))
+            .execute(&mut conn)
+            .unwrap();
+
+        conn.run_pending_migrations(crate::schema::CONTAINER_MIGRATIONS)
+            .unwrap();
+
+        let pre_existing: Network = Network::query()
+            .filter(networks::id.eq(pre_existing_id))
+            .first(&mut conn)
+            .unwrap();
+        assert_eq!(
+            pre_existing,
+            Network {
+                id: pre_existing_id,
+                local_id: Some("local-net".to_string()),
+                status: NetworkStatus::Created,
+                driver: Some("bridge".to_string()),
+                internal: Some(true),
+                enable_ipv6: Some(false),
+                enable_ipv4: None,
+                ipam_driver: None,
+            }
+        );
+
+        let new_net_id = SqlUuid::new(Uuid::from_u128(2));
+        let new_net = Network {
+            id: new_net_id,
+            local_id: None,
+            status: NetworkStatus::Received,
+            driver: Some("bridge".to_string()),
+            internal: Some(false),
+            enable_ipv6: Some(true),
+            enable_ipv4: Some(false),
+            ipam_driver: Some("default".to_string()),
+        };
+        diesel::insert_into(networks::table)
+            .values(&new_net)
+            .execute(&mut conn)
+            .unwrap();
+
+        let ipam_cfg = NetworkIpamConfig {
+            network_id: new_net_id,
+            idx: 0,
+            subnet: Some("172.28.0.0/16".to_string()),
+            ip_range: Some("172.28.5.0/24".to_string()),
+            gateway: Some("172.28.5.254".to_string()),
+        };
+        diesel::insert_into(network_ipam_configs::table)
+            .values(&ipam_cfg)
+            .execute(&mut conn)
+            .unwrap();
+
+        let ipam_opt = NetworkIpamOption {
+            network_id: new_net_id,
+            name: "opt".to_string(),
+            value: "val".to_string(),
+        };
+        diesel::insert_into(network_ipam_options::table)
+            .values(&ipam_opt)
+            .execute(&mut conn)
+            .unwrap();
+
+        let label = NetworkLabel {
+            network_id: new_net_id,
+            key: "env".to_string(),
+            value: "prod".to_string(),
+        };
+        diesel::insert_into(network_labels::table)
+            .values(&label)
+            .execute(&mut conn)
+            .unwrap();
+
+        // Deleting parent network cascades to child tables
+        diesel::delete(networks::table.filter(networks::id.eq(new_net_id)))
+            .execute(&mut conn)
+            .unwrap();
+        assert_eq!(
+            network_ipam_configs::table
+                .filter(network_ipam_configs::network_id.eq(new_net_id))
+                .load::<NetworkIpamConfig>(&mut conn)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            network_ipam_options::table
+                .filter(network_ipam_options::network_id.eq(new_net_id))
+                .load::<NetworkIpamOption>(&mut conn)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            network_labels::table
+                .filter(network_labels::network_id.eq(new_net_id))
+                .load::<NetworkLabel>(&mut conn)
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // Insert again to verify reversible down + up roundtrip with PRAGMA foreign_keys = true
+        diesel::insert_into(networks::table)
+            .values(&new_net)
+            .execute(&mut conn)
+            .unwrap();
+        diesel::insert_into(network_ipam_configs::table)
+            .values(&ipam_cfg)
+            .execute(&mut conn)
+            .unwrap();
+        diesel::insert_into(network_ipam_options::table)
+            .values(&ipam_opt)
+            .execute(&mut conn)
+            .unwrap();
+        diesel::insert_into(network_labels::table)
+            .values(&label)
+            .execute(&mut conn)
+            .unwrap();
+
+        conn.revert_last_migration(crate::schema::CONTAINER_MIGRATIONS)
+            .unwrap();
+        conn.run_pending_migrations(crate::schema::CONTAINER_MIGRATIONS)
+            .unwrap();
+
+        let after: Network = Network::query()
+            .filter(networks::id.eq(pre_existing_id))
+            .first(&mut conn)
+            .unwrap();
+        assert_eq!(after, pre_existing);
     }
 }
