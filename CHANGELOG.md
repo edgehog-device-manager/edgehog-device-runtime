@@ -25,6 +25,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.4](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.13.3...v0.13.4) - 2026-12-23
+
+### Added
+
+- _(containers)_ add additional fields to the AvailableNetworks
+- _(containers)_ handle public key signed by image policy
+- _(containers)_ add registry policy handling
+- _(sdk)_ update to the astarte-device-sdk v0.16.0
+- _(config)_ dynamically configure the device runtime
+- _(container)_ add secrets and secret refs
+- _(containers)_ add prune command and housekeeping job
+- _(file_transfer)_ update a previously transfered file
+- _(containers)_ add network options
+- _(wifiscan)_ use NetworkManager to scan the networks
+- _(edgehogctl)_ add an astarte send-data command
+- _(containers)_ add volume reclaim policy
+- _(container)_ add events to each container resource
+
+### Changed
+
+- _(config)_ move the edgehog config to it's own crate
+- _(containers)_ use separate queries for the deployment resource
+
+### Fixed
+
+- _(fileState)_ add an fsync to the file-state to ensure data persistency
+- _(ci)_ change permissions
+
+### Other
+
+- _(v0.13.3)_ forward port the release
+
 ## [0.12.7](https://github.com/edgehog-device-manager/edgehog-device-runtime/compare/v0.12.6...v0.12.7) - 2026-12-15
 
 ### Fixed
